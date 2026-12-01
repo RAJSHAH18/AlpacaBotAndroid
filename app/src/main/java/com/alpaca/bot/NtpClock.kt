@@ -102,16 +102,11 @@ object NtpClock {
     }
 
     fun computeTargetOffsetMs(startMs: Long, baseTargetMs: Double, calibMs: Double): Double {
-        var target = baseTargetMs + calibMs
-        val targetSec = (baseTargetMs / 1000.0).toInt()
-        val floorMs = targetSec * 1000.0 + 70.0
-        val startFrac = (startMs % 1000L).toDouble()
-        val rawEndFrac = startFrac + (target - targetSec * 1000.0)
-        if (rawEndFrac > 900.0) {
-            val safeCapped = targetSec * 1000.0 + (900.0 - startFrac)
-            target = maxOf(floorMs, safeCapped)
-        }
-        return maxOf(floorMs, target)
+        val secBase = (baseTargetMs.toInt() / 1000) * 1000
+        val frac = (startMs % 1000L).toInt()
+        val safeHi = minOf(secBase + 480, secBase + 999 - frac)
+        val base = minOf((secBase.toDouble() + safeHi.toDouble()) * 0.5, baseTargetMs)
+        return (base + calibMs).coerceIn(secBase.toDouble() + 5.0, secBase.toDouble() + 480.0)
     }
 
     fun absDiff(a: Double, b: Double): Double = abs(a - b)

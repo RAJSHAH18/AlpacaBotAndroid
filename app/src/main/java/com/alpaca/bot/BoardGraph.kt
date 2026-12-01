@@ -43,23 +43,55 @@ data class SupporterHuntPlan(
 
 object BoardGraph {
 
-    fun parsePileBlocks(arr: JSONArray?): List<BlockInfo> {
-        if (arr == null) return emptyList()
-        val out = ArrayList<BlockInfo>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
+    private fun findBlocksArrayRecursive(node: Any?): JSONArray? {
+        when (node) {
+            is JSONArray -> {
+                if (node.length() > 0) {
+                    val first = node.optJSONObject(0)
+                    if (first != null && first.has("id") && first.has("layer")) return node
+                }
+                for (i in 0 until node.length()) {
+                    val res = findBlocksArrayRecursive(node.opt(i))
+                    if (res != null) return res
+                }
+            }
+            is org.json.JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val res = findBlocksArrayRecursive(node.opt(k))
+                    if (res != null) return res
+                }
+            }
+        }
+        return null
+    }
+
+    fun extractBlocks(msg: org.json.JSONObject?, targetUid: Long): List<BlockInfo> {
+        if (msg == null) return emptyList()
+        val rawArr = msg.optJSONArray("pile_blocks") ?: findBlocksArrayRecursive(msg) ?: return emptyList()
+        if (rawArr.length() == 0) return emptyList()
+
+        val allParsed = ArrayList<BlockInfo>(rawArr.length())
+        for (i in 0 until rawArr.length()) {
+            val o = rawArr.optJSONObject(i) ?: continue
             val id = o.optString("id", "")
             val t = o.optInt("type", -1)
             val st = o.optInt("state", 0)
             if (id.isEmpty() || t <= 0) continue
-            val parts = id.split('-')
-            if (parts.size < 3) continue
-            val layer = parts[0].toIntOrNull() ?: continue
-            val row = parts[1].toIntOrNull() ?: continue
-            val col = parts[2].toIntOrNull() ?: continue
-            out.add(BlockInfo(out.size, id, layer, row, col, t, st))
+            if (!o.has("layer") || !o.has("row") || !o.has("col")) continue
+            val layer = o.optInt("layer", 0)
+            val row = o.optInt("row", 0)
+            val col = o.optInt("col", 0)
+            allParsed.add(BlockInfo(allParsed.size, id, layer, row, col, t, st))
         }
-        return out
+        if (allParsed.isEmpty()) return emptyList()
+
+        val uidSuffix = "-$targetUid"
+        val hasUidFormat = allParsed.take(5).any { it.id.contains('-') }
+        val own = allParsed.filter { it.id.endsWith(uidSuffix) }
+        val chosen = if (hasUidFormat) own else if (own.isNotEmpty()) own else allParsed
+        return chosen.mapIndexed { idx, b -> b.copy(idx = idx) }
     }
 
     fun detectHitbox(blocks: List<BlockInfo>): Pair<Int, Int> {

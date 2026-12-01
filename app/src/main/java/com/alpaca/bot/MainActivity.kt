@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Secret: EditText
 
     private lateinit var btnStartStop: Button
+    private lateinit var btnFloat: Button
     private lateinit var btnBattery: Button
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
@@ -77,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
         btnStartStop = findViewById(R.id.btnStartStop)
+        btnFloat = findViewById(R.id.btnFloat)
         btnBattery = findViewById(R.id.btnBattery)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
@@ -99,6 +101,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnFloat.setOnClickListener { toggleFloatingButton() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
         btnClearLog.setOnClickListener { BotLogBus.clear() }
 
@@ -223,6 +226,33 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
+    }
+
+
+    private fun toggleFloatingButton() {
+        val cfg = readConfigFromUi()
+        if (cfg != null) cfg.save(this)
+        if (FloatingControlOverlay.isShowing) {
+            FloatingControlOverlay.hide()
+            btnFloat.text = "FLOAT BTN"
+            return
+        }
+        if (!FloatingControlOverlay.canDraw(this)) {
+            Toast.makeText(this, "Enable 'Display over other apps' for Alpaca Bot", Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+            return
+        }
+        FloatingControlOverlay.show(this)
+        btnFloat.text = "HIDE FLOAT"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        btnFloat.text = if (FloatingControlOverlay.isShowing) "HIDE FLOAT" else "FLOAT BTN"
     }
 
     override fun onDestroy() {

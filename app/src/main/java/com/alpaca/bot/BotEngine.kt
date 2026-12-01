@@ -39,7 +39,7 @@ class WsSession(
     private val wsUrl: String,
     private val client: OkHttpClient
 ) {
-    private val pidGen = AtomicInteger(1)
+    private val pidGen = AtomicInteger((System.currentTimeMillis() % 8_000_000L).toInt().coerceAtLeast(1))
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
     val events = Channel<JSONObject>(Channel.UNLIMITED)
     val event4Channel = Channel<JSONObject>(Channel.UNLIMITED)
@@ -50,14 +50,14 @@ class WsSession(
     @Volatile var activeStartMs: Long = 0L
     @Volatile var activeGamerCount: Int = 1
 
-    private var openDeferred: CompletableDeferred<Boolean>? = null
-
-    fun nextPid(): Int = pidGen.getAndIncrement()
+    fun nextPid(): Int {
+        val v = pidGen.incrementAndGet()
+        return if (v > 9_999_990) { pidGen.set(1); 1 } else v
+    }
 
     suspend fun connect(timeoutMs: Long = 10_000L): Boolean {
         close()
         val opened = CompletableDeferred<Boolean>()
-        openDeferred = opened
         val req = Request.Builder().url(wsUrl).build()
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -89,7 +89,8 @@ class WsSession(
 
         val ok = withTimeoutOrNull(timeoutMs) { opened.await() } ?: false
         if (!ok) return false
-        val hb = sendCmd("CMD_HEART_BEAT", JSONObject().put("secret", cred.secret), 5000L)
+        // Exact heartbeat format from new.py / three2.py: {"secret": secret, "accept_encoding": 0, "uid": uid}
+        val hb = sendHeartbeat(5000L)
         return hb != null && hb.optInt("code", -1) == 200
     }
 
@@ -97,53 +98,56 @@ class WsSession(
         val msg = try { JSONObject(text) } catch (_: Exception) { return }
         val ev = msg.optInt("event", -1)
         val pid = msg.optInt("packet_id", -1)
-        val msgRid = msg.optLong("rid", 0L)
-        if (msgRid > 0L && rid == 0L) {
-            rid = msgRid
-        }
         if (pid > 0) {
-            pending.remove(pid)?.complete(msg)
-        }
-        if (ev > 0) {
-            if (ev == 4) {
-                event4Channel.trySend(msg)
+            val def = pending.remove(pid)
+            if (def != null) {
+                def.complete(msg)
+                return
             }
-            events.trySend(msg)
         }
+        if (ev == 4) {
+            event4Channel.trySend(msg)
+        }
+        events.trySend(msg)
     }
 
     private fun failAllPending() {
         val keys = pending.keys.toList()
-        for (k in keys) {
-            pending.remove(k)?.cancel()
-        }
+        for (k in keys) pending.remove(k)?.cancel()
     }
 
-    fun buildPacketJson(command: String, extraParams: JSONObject = JSONObject(), overrideRid: Long? = null): Pair<Int, String> {
+    fun buildRawPacket(command: String, param: JSONObject): Pair<Int, String> {
         val pid = nextPid()
-        val p = JSONObject(extraParams.toString())
-        p.put("uid", cred.uid)
-        p.put("rid", overrideRid ?: rid)
         val root = JSONObject()
         root.put("packet_id", pid)
         root.put("command", command)
-        root.put("param", p)
+        root.put("param", param)
         return pid to root.toString()
     }
 
-    suspend fun sendCmd(
-        command: String,
-        extraParams: JSONObject = JSONObject(),
-        timeoutMs: Long = 3500L,
-        overrideRid: Long? = null
-    ): JSONObject? {
+    suspend fun sendHeartbeat(timeoutMs: Long = 3500L): JSONObject? {
+        val p = JSONObject()
+            .put("secret", cred.secret)
+            .put("accept_encoding", 0)
+            .put("uid", cred.uid)
+        return sendRawCmd("CMD_HEART_BEAT", p, timeoutMs)
+    }
+
+    suspend fun sendEnterGame(targetRid: Long, timeoutMs: Long = 2500L): JSONObject? {
+        val p = JSONObject()
+            .put("secret", cred.secret)
+            .put("rid", targetRid)
+            .put("uid", cred.uid)
+        return sendRawCmd("CMD_ENTER_GAME", p, timeoutMs)
+    }
+
+    suspend fun sendRawCmd(command: String, param: JSONObject, timeoutMs: Long = 3000L): JSONObject? {
         val sock = ws ?: return null
         if (!isConnected) return null
-        val (pid, json) = buildPacketJson(command, extraParams, overrideRid)
+        val (pid, json) = buildRawPacket(command, param)
         val def = CompletableDeferred<JSONObject>()
         pending[pid] = def
-        val sent = sock.send(json)
-        if (!sent) {
+        if (!sock.send(json)) {
             pending.remove(pid)
             return null
         }
@@ -154,7 +158,7 @@ class WsSession(
         }
     }
 
-    fun sendRawWithTracker(pid: Int, json: String): CompletableDeferred<JSONObject>? {
+    fun sendPrebuiltWithTracker(pid: Int, json: String): CompletableDeferred<JSONObject>? {
         val sock = ws ?: return null
         if (!isConnected) return null
         val def = CompletableDeferred<JSONObject>()
@@ -167,14 +171,12 @@ class WsSession(
     }
 
     suspend fun measureWarmRttMs(fallbackMs: Double = 24.0): Double {
-        // Discard 1st wake-up heartbeat, measure 2nd warm RTT
-        sendCmd("CMD_HEART_BEAT", JSONObject().put("secret", cred.secret), 1500L)
+        sendHeartbeat(1200L)
         val t0 = NtpClock.trueUtcMs()
-        val r2 = sendCmd("CMD_HEART_BEAT", JSONObject().put("secret", cred.secret), 1500L)
+        val r2 = sendHeartbeat(1200L)
         val t1 = NtpClock.trueUtcMs()
         if (r2 == null) return fallbackMs
-        val rtt = t1 - t0
-        return rtt.coerceIn(4.0, 260.0)
+        return (t1 - t0).coerceIn(4.0, 260.0)
     }
 
     fun drainEvents() {
@@ -207,22 +209,34 @@ class BotEngine(private val cfg: BotConfig) {
     private val fullClears = AtomicInteger(0)
     private val totalMatches = AtomicInteger(0)
 
-    // Trio shared Stage-2 coordination per RID
     private class TrioMatchSync {
         val supBoards = ConcurrentHashMap<String, List<BlockInfo>>()
         val supReady = ConcurrentHashMap<String, CompletableDeferred<List<BlockInfo>>>()
         val supTasks = ConcurrentHashMap<String, CompletableDeferred<SupporterTask?>>()
         val whPushedBarrier = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-        val diamFarmDoneBarrier = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     }
 
     private sealed class SupporterTask {
         object Idle : SupporterTask()
         data class PushWarehouse(val plan: SupporterHuntPlan) : SupporterTask()
-        data class FarmDiamonds(val path: List<Int>) : SupporterTask()
     }
 
     private val trioSyncMap = ConcurrentHashMap<Long, TrioMatchSync>()
+
+    private fun extractMsgDict(data: JSONObject): JSONObject {
+        val raw = data.opt("message")
+        if (raw is JSONObject) return raw
+        if (raw is String && raw.trim().startsWith("{")) {
+            return try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        }
+        return JSONObject()
+    }
+
+    private fun extractRid(data: JSONObject, msg: JSONObject): Long {
+        val r1 = data.optLong("rid", 0L)
+        if (r1 > 0L) return r1
+        return msg.optLong("rid", 0L)
+    }
 
     fun start(scope: CoroutineScope, onStatusUpdate: (String) -> Unit) {
         if (!running.compareAndSet(false, true)) return
@@ -230,13 +244,13 @@ class BotEngine(private val cfg: BotConfig) {
 
         rootJob = scope.launch(Dispatchers.IO) {
             try {
-                BotLogBus.log("Starting Alpaca Mobile Engine (${if (cfg.isTrioMode) "TRIO 3P" else "SOLO"} | Target=${String.format(Locale.US, "%.2fs", cfg.targetSec)} | Threads=${NativeSolver.recommendedThreads(cfg.maxThreads)})")
+                BotLogBus.log("Starting Alpaca Engine v1.1 (${if (cfg.isTrioMode) "TRIO 3P" else "SOLO"} | Target=${String.format(Locale.US, "%.2fs", cfg.targetSec)} | Threads=${NativeSolver.recommendedThreads(cfg.maxThreads)})")
                 onStatusUpdate("Syncing True-UTC NTP...")
                 NtpClock.sync()
 
                 val leaderCred = AccountCred("LEADER", cfg.leaderUid, cfg.leaderSecret)
                 if (!cfg.isTrioMode) {
-                    onStatusUpdate("Solo Armed | Waiting for WePlay match...")
+                    onStatusUpdate("Solo Armed | Waiting for match...")
                     runAccountLoop(leaderCred, isLeader = true, onStatusUpdate = onStatusUpdate)
                 } else {
                     val creds = mutableListOf(leaderCred)
@@ -246,7 +260,7 @@ class BotEngine(private val cfg: BotConfig) {
                     if (cfg.sup2Uid > 0L && cfg.sup2Secret.isNotBlank()) {
                         creds.add(AccountCred("SUP2", cfg.sup2Uid, cfg.sup2Secret))
                     }
-                    onStatusUpdate("Trio Armed (${creds.size} accts) | Waiting for match...")
+                    onStatusUpdate("Trio Armed (${creds.size} accts) | Waiting...")
                     coroutineScope {
                         creds.forEach { acc ->
                             launch {
@@ -278,9 +292,7 @@ class BotEngine(private val cfg: BotConfig) {
     }
 
     private fun stopAllSessions() {
-        for (s in activeSessions) {
-            s.close()
-        }
+        for (s in activeSessions) s.close()
         activeSessions.clear()
         trioSyncMap.clear()
     }
@@ -296,8 +308,8 @@ class BotEngine(private val cfg: BotConfig) {
         while (running.get()) {
             val ok = sess.connect()
             if (!ok) {
-                BotLogBus.log("[${cred.role}] Connect failed, retrying in 3s...")
-                delay(3000L)
+                BotLogBus.log("[${cred.role}] Connect failed, retrying in 2s...")
+                delay(2000L)
                 continue
             }
             BotLogBus.log("[${cred.role} | UID ${cred.uid}] Connected (${if (cfg.verifyEvent4FreshWs) "Fresh-WS Verify ON" else "WePlay UI Safe Mode"}). Waiting for match...")
@@ -306,21 +318,122 @@ class BotEngine(private val cfg: BotConfig) {
                 while (running.get() && sess.isConnected) {
                     delay(5000L)
                     if (!sess.isConnected) break
-                    sess.sendCmd("CMD_HEART_BEAT", JSONObject().put("secret", cred.secret), 3000L)
+                    sess.sendHeartbeat(3000L)
                 }
             }
 
             try {
-                while (running.get() && sess.isConnected) {
-                    val evMsg = withTimeoutOrNull(2000L) { sess.events.receive() } ?: continue
-                    val ev = evMsg.optInt("event", -1)
-                    val evRid = evMsg.optLong("rid", 0L)
-                    if (evRid > 0L) sess.rid = evRid
+                var stage1Fired = false
+                var stage2Fired = false
+                var matchStartMs = 0L
+                var targetOffsetMs = cfg.targetOffsetMs
+                var gamerCount = 1
 
-                    if (ev == 2) {
-                        handleEvent2Match(sess, evMsg, isLeader, onStatusUpdate)
-                        sess.rid = 0L
-                        sess.drainEvents()
+                while (running.get() && sess.isConnected) {
+                    val data = withTimeoutOrNull(2000L) { sess.events.receive() } ?: continue
+                    val msg = extractMsgDict(data)
+                    val ev = data.optInt("event", -1)
+                    val ridVal = extractRid(data, msg)
+
+                    var justEntered = false
+                    if (ridVal > 0L && sess.rid != ridVal) {
+                        sess.rid = ridVal
+                        stage1Fired = false
+                        stage2Fired = false
+                        matchStartMs = 0L
+                        gamerCount = 1
+                        if (isLeader) {
+                            BotLogBus.log("RID Captured: $ridVal -> sending CMD_ENTER_GAME")
+                        } else {
+                            BotLogBus.log("[${cred.role}] RID Captured: $ridVal -> CMD_ENTER_GAME")
+                        }
+                        sess.sendEnterGame(ridVal, 1500L)
+                        justEntered = true
+                    }
+
+                    // STAGE 1 (Event 2) — exact match to new.py & three2.py
+                    if (ev == 2 && !stage1Fired) {
+                        val blocksS1 = BoardGraph.extractBlocks(msg, cred.uid)
+                        if (blocksS1.isEmpty()) continue
+                        stage1Fired = true
+
+                        var rawSt = msg.optLong("start_time", 0L)
+                        if (rawSt <= 0L) rawSt = data.optLong("start_time", 0L)
+                        matchStartMs = when {
+                            rawSt in 1L..99_999_999_999L -> rawSt * 1000L
+                            rawSt > 0L -> rawSt
+                            else -> NtpClock.trueUtcMs().toLong()
+                        }
+                        sess.activeStartMs = matchStartMs
+
+                        val g2 = msg.optJSONArray("gamers")
+                        gamerCount = if (g2 != null && g2.length() > 0) g2.length() else 1
+                        sess.activeGamerCount = gamerCount
+
+                        val lagMs = (NtpClock.trueUtcMs() - matchStartMs).toLong()
+                        targetOffsetMs = NtpClock.computeTargetOffsetMs(matchStartMs, cfg.targetOffsetMs, timingCalibMs)
+
+                        if (isLeader) {
+                            BotLogBus.log(
+                                String.format(
+                                    Locale.US,
+                                    "[%s | %s] Event 2 start_ms=%d (.%03d) | Lag=%+dms | Target=+%.3fs",
+                                    cred.role, if (gamerCount <= 1) "SOLO" else "TRIO(${gamerCount}P)",
+                                    matchStartMs, matchStartMs % 1000L, lagMs, targetOffsetMs / 1000.0
+                                )
+                            )
+                            onStatusUpdate("RID ${sess.rid} | Stage 1...")
+                        }
+
+                        if (justEntered) delay(120L)
+
+                        val s1Res = withContext(Dispatchers.Default) {
+                            NativeSolver.solveMode0(
+                                blocks = blocksS1,
+                                allowHT = false,
+                                allowWH = false,
+                                timeoutMs = 1500,
+                                beamMultPct = 100,
+                                waveCount = 1,
+                                maxThreads = 1
+                            )
+                        }
+                        if (s1Res != null && s1Res.moves.isNotEmpty()) {
+                            if (isLeader) {
+                                BotLogBus.log("[STAGE 1] ${s1Res.cleared}/${s1Res.total} in ${s1Res.elapsedMs}ms (${s1Res.hitbox}) -> ${s1Res.moves.size} moves")
+                            }
+                            executeSimpleMoves(sess, blocksS1, s1Res.moves, paceMs = 58L)
+                            if (isLeader) {
+                                BotLogBus.log("Stage 1 Cleared! Waiting for Stage 2 (Event 14/15)...")
+                            }
+                        }
+                    }
+
+                    // STAGE 2 (Event 14 or 15) — exact match to new.py & three2.py
+                    if ((ev == 14 || ev == 15) && !stage2Fired) {
+                        val s2Blocks = BoardGraph.extractBlocks(msg, cred.uid)
+                        if (s2Blocks.size < 30) continue
+                        stage2Fired = true
+
+                        if (matchStartMs <= 0L) {
+                            matchStartMs = NtpClock.trueUtcMs().toLong() - 2500L
+                            targetOffsetMs = NtpClock.computeTargetOffsetMs(matchStartMs, cfg.targetOffsetMs, timingCalibMs)
+                        }
+
+                        val useTrioCoop = cfg.isTrioMode && gamerCount >= 2
+                        if (!useTrioCoop) {
+                            if (isLeader) {
+                                runSoloStage2(sess, s2Blocks, matchStartMs, targetOffsetMs, onStatusUpdate)
+                            }
+                        } else {
+                            val sync = trioSyncMap.computeIfAbsent(sess.rid) { TrioMatchSync() }
+                            if (isLeader) {
+                                runTrioLeaderStage2(sess, s2Blocks, matchStartMs, targetOffsetMs, sync, onStatusUpdate)
+                                trioSyncMap.remove(sess.rid)
+                            } else {
+                                runTrioSupporterStage2(sess, s2Blocks, sync)
+                            }
+                        }
                     }
                 }
             } finally {
@@ -328,105 +441,8 @@ class BotEngine(private val cfg: BotConfig) {
                 sess.close()
             }
             if (running.get()) {
-                BotLogBus.log("[${cred.role}] Disconnected — reconnecting in 2s...")
-                delay(2000L)
-            }
-        }
-    }
-
-    private suspend fun handleEvent2Match(
-        sess: WsSession,
-        ev2: JSONObject,
-        isLeader: Boolean,
-        onStatusUpdate: (String) -> Unit
-    ) {
-        val msg = ev2.optJSONObject("message") ?: return
-        val rid = ev2.optLong("rid", sess.rid)
-        if (rid <= 0L) return
-        sess.rid = rid
-
-        var startMs = msg.optLong("start_time", 0L)
-        if (startMs in 1L..99_999_999_999L) startMs *= 1000L
-        if (startMs <= 0L) startMs = NtpClock.trueUtcMs().toLong()
-        sess.activeStartMs = startMs
-
-        val gamers = msg.optJSONArray("gamers")
-        val gamerCount = gamers?.length() ?: 1
-        sess.activeGamerCount = gamerCount
-
-        val lagMs = (NtpClock.trueUtcMs() - startMs).toLong()
-        val targetOffsetMs = NtpClock.computeTargetOffsetMs(startMs, cfg.targetOffsetMs, timingCalibMs)
-
-        if (isLeader) {
-            BotLogBus.log("RID Captured: $rid | Gamers=$gamerCount")
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "[%s] start_ms=%d (.%03d) | Lag=%+dms | Target=+%.3fs (Cal: %+.0fms)",
-                    sess.cred.role, startMs, startMs % 1000L, lagMs, targetOffsetMs / 1000.0, timingCalibMs
-                )
-            )
-            onStatusUpdate("RID $rid | Stage 1...")
-        } else {
-            BotLogBus.log("[${sess.cred.role}] Joined RID $rid (Stage 1)")
-        }
-
-        // ---- STAGE 1 ----
-        val stg1Blocks = BoardGraph.parsePileBlocks(msg.optJSONArray("pile_blocks"))
-        if (stg1Blocks.isNotEmpty()) {
-            val s1Res = withContext(Dispatchers.Default) {
-                NativeSolver.solveMode0(
-                    blocks = stg1Blocks,
-                    allowHT = false,
-                    allowWH = false,
-                    timeoutMs = 1500,
-                    beamMultPct = 100,
-                    waveCount = 1,
-                    maxThreads = 1
-                )
-            }
-            if (s1Res != null) {
-                if (isLeader) {
-                    BotLogBus.log("[STAGE 1] ${s1Res.cleared}/${s1Res.total} in ${s1Res.elapsedMs}ms (${s1Res.hitbox}) -> sending ${s1Res.moves.size} moves")
-                }
-                executeSimpleMoves(sess, stg1Blocks, s1Res.moves, paceMs = 42L)
-            }
-        }
-
-        // ---- WAIT FOR EVENT 14 (STAGE 2) ----
-        var ev14Msg: JSONObject? = null
-        val waitEnd = System.currentTimeMillis() + 12_000L
-        while (running.get() && sess.isConnected && System.currentTimeMillis() < waitEnd) {
-            val nxt = withTimeoutOrNull(500L) { sess.events.receive() } ?: continue
-            val eType = nxt.optInt("event", -1)
-            if (eType == 14) {
-                ev14Msg = nxt.optJSONObject("message")
-                break
-            }
-            if (eType == 4 || eType == 18) {
-                BotLogBus.log("[${sess.cred.role}] Match ended early (Event $eType).")
-                return
-            }
-        }
-
-        val s2Blocks = BoardGraph.parsePileBlocks(ev14Msg?.optJSONArray("pile_blocks"))
-        if (s2Blocks.isEmpty()) {
-            BotLogBus.log("[${sess.cred.role}] No Stage 2 blocks received.")
-            return
-        }
-
-        val useTrioCoop = cfg.isTrioMode && gamerCount >= 2
-
-        if (!useTrioCoop) {
-            if (!isLeader) return
-            runSoloStage2(sess, s2Blocks, startMs, targetOffsetMs, onStatusUpdate)
-        } else {
-            val sync = trioSyncMap.computeIfAbsent(rid) { TrioMatchSync() }
-            if (isLeader) {
-                runTrioLeaderStage2(sess, s2Blocks, startMs, targetOffsetMs, sync, onStatusUpdate)
-                trioSyncMap.remove(rid)
-            } else {
-                runTrioSupporterStage2(sess, s2Blocks, sync)
+                BotLogBus.log("[${cred.role}] Disconnected — reconnecting in 1s...")
+                delay(1000L)
             }
         }
     }
@@ -444,15 +460,17 @@ class BotEngine(private val cfg: BotConfig) {
                 val now = NtpClock.trueUtcMs()
                 if (now < nextAt) delay((nextAt - now).toLong().coerceAtLeast(1L))
                 val bid = blocks[m.value].id
-                sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", bid).put("block_state", 0), 2500L)
+                val p = JSONObject()
+                    .put("block_id", bid)
+                    .put("block_state", 0)
+                    .put("rid", sess.rid)
+                    .put("uid", sess.cred.uid)
+                sess.sendRawCmd("CMD_TOUCH_BLOCK", p, 2000L)
                 nextAt = NtpClock.trueUtcMs() + paceMs
             }
         }
     }
 
-    // ---------------------------------------------------------
-    // SOLO STAGE 2 (3-Wave 18-Profile Native C++17 + 45s Dual-Fire)
-    // ---------------------------------------------------------
     private suspend fun runSoloStage2(
         sess: WsSession,
         blocks: List<BlockInfo>,
@@ -462,9 +480,10 @@ class BotEngine(private val cfg: BotConfig) {
     ) {
         totalMatches.incrementAndGet()
         val elapsedSoFar = NtpClock.trueUtcMs() - startMs
-        val availSolveMs = (targetOffsetMs - elapsedSoFar - 15_500.0).toInt().coerceIn(5_000, 17_500)
-        BotLogBus.log("[SOLO] Stage 2 (${blocks.size} blocks) -> Native C++17 3-Wave Beam (budget ${availSolveMs / 1000.0}s)...")
-        onStatusUpdate("RID ${sess.rid} | Solving ${blocks.size} blocks...")
+        val wireEstMs = blocks.size * 66.0 + 4200.0
+        val availSolveMs = (targetOffsetMs - elapsedSoFar - wireEstMs).toInt().coerceIn(6_500, 16_500)
+        BotLogBus.log("[SOLO] Stage 2 (${blocks.size} blocks) -> Native C++17 3-Wave Beam (budget ${String.format(Locale.US, "%.1fs", availSolveMs / 1000.0)})...")
+        onStatusUpdate("RID ${sess.rid} | Solving ${blocks.size}...")
 
         val res = withContext(Dispatchers.Default) {
             NativeSolver.solveMode0(
@@ -493,7 +512,7 @@ class BotEngine(private val cfg: BotConfig) {
                     res.profileName, res.avgBeam, res.hitbox, fc, totalMatches.get()
                 )
             )
-            onStatusUpdate("RID ${sess.rid} | 225/225 Solved! Pacing...")
+            onStatusUpdate("RID ${sess.rid} | 225/225 Solved!")
         } else {
             BotLogBus.log(
                 String.format(
@@ -508,9 +527,6 @@ class BotEngine(private val cfg: BotConfig) {
         executeLeaderMovesAndFire(sess, blocks, res.moves, res.isFullClear, startMs, targetOffsetMs, onStatusUpdate)
     }
 
-    // ---------------------------------------------------------
-    // TRIO LEADER STAGE 2 (Solo-First Own-WH + Co-op Rescue)
-    // ---------------------------------------------------------
     private suspend fun runTrioLeaderStage2(
         sess: WsSession,
         blocks: List<BlockInfo>,
@@ -521,9 +537,9 @@ class BotEngine(private val cfg: BotConfig) {
     ) {
         totalMatches.incrementAndGet()
         val elapsedSoFar = NtpClock.trueUtcMs() - startMs
-        val pass1Budget = (targetOffsetMs - elapsedSoFar - 18_000.0).toInt().coerceIn(4_500, 11_000)
+        val pass1Budget = (targetOffsetMs - elapsedSoFar - 18_000.0).toInt().coerceIn(5_000, 9_000)
 
-        BotLogBus.log("[TRIO LEADER] Stage 2 (${blocks.size} blocks) -> Pass 1 Solo-First + Own-WH (${pass1Budget / 1000.0}s)...")
+        BotLogBus.log("[TRIO LEADER] Stage 2 (${blocks.size} blocks) -> Pass 1 Solo-First + Own-WH (${String.format(Locale.US, "%.1fs", pass1Budget / 1000.0)})...")
         onStatusUpdate("RID ${sess.rid} | Trio Pass 1...")
 
         val res1 = withContext(Dispatchers.Default) {
@@ -539,7 +555,6 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         if (res1 != null && res1.isFullClear) {
-            // Leader clears 100% solo — Supporters stay completely IDLE!
             notifySupportersIdle(sync)
             val fc = fullClears.incrementAndGet()
             BotLogBus.log(
@@ -550,12 +565,11 @@ class BotEngine(private val cfg: BotConfig) {
                     res1.profileName, fc, totalMatches.get()
                 )
             )
-            onStatusUpdate("RID ${sess.rid} | Trio Solo-First 225/225!")
+            onStatusUpdate("RID ${sess.rid} | Trio 225/225!")
             executeLeaderMovesAndFire(sess, blocks, res1.moves, true, startMs, targetOffsetMs, onStatusUpdate)
             return
         }
 
-        // ---- CO-OP RESCUE (Wait briefly for Supporters' Stage-2 boards) ----
         val waitSupUntil = System.currentTimeMillis() + 1200L
         while (sync.supBoards.isEmpty() && System.currentTimeMillis() < waitSupUntil && running.get()) {
             delay(80L)
@@ -563,10 +577,10 @@ class BotEngine(private val cfg: BotConfig) {
 
         var chosenMoves = res1?.moves ?: emptyList()
         var chosenFull = false
-        var coopBorrowPlan: Triple<String, SupporterHuntPlan, Int>? = null // (supRole, huntPlan, insertAtLeaderIdx)
+        var coopBorrowPlan: Triple<String, SupporterHuntPlan, Int>? = null
 
         if (res1 != null && res1.moves.isNotEmpty() && sync.supBoards.isNotEmpty()) {
-            BotLogBus.log("[TRIO CO-OP] Leader Pass 1 got ${res1.cleared}/${res1.total}. Planning Supporter Warehouse Rescue...")
+            BotLogBus.log("[TRIO CO-OP] Leader Pass 1 got ${res1.cleared}/${res1.total}. Planning Supporter WH Rescue...")
             onStatusUpdate("RID ${sess.rid} | Trio Co-op Rescue...")
 
             val leaderTopo = withContext(Dispatchers.Default) { BoardGraph.buildTopology(blocks) }
@@ -574,7 +588,6 @@ class BotEngine(private val cfg: BotConfig) {
                 sync.supBoards.mapValues { BoardGraph.buildTopology(it.value) }
             }
 
-            // Build rescue candidates at 3 prefix checkpoints of res1.moves
             val totalM = res1.moves.size
             val checkpoints = listOf(
                 (totalM * 0.65).toInt(),
@@ -586,8 +599,7 @@ class BotEngine(private val cfg: BotConfig) {
                 val candId: Int,
                 val prefixMoves: List<SolverMove>,
                 val supRole: String,
-                val huntPlan: SupporterHuntPlan,
-                val pullBlockId: String
+                val huntPlan: SupporterHuntPlan
             )
 
             val batchInputs = ArrayList<CoopCandidateInput>()
@@ -599,7 +611,6 @@ class BotEngine(private val cfg: BotConfig) {
                     val sim = BoardGraph.simulateLeaderPrefix(leaderTopo, res1.moves, cp)
                     if (!sim.valid || sim.whIdx >= 0) continue
 
-                    // Find tray pairs (count == 2) that a single Supporter borrow can instantly match!
                     val typeCounts = HashMap<Int, MutableList<Int>>()
                     for (ti in sim.trayIndices) {
                         val t = blocks[ti].type
@@ -617,7 +628,6 @@ class BotEngine(private val cfg: BotConfig) {
                                 maxSteps = 42
                             ) ?: continue
 
-                            // After pulling Supporter's gift tile of type `pt`, those 2 tray tiles match & vanish!
                             val newTray = sim.trayIndices.filter { blocks[it].type != pt }
                             val newDiam = sim.diamonds + if (pt == 1) 1 else 0
                             val cid = nextCid++
@@ -630,13 +640,7 @@ class BotEngine(private val cfg: BotConfig) {
                                     banked = sim.banked
                                 )
                             )
-                            candMeta[cid] = RescueCandidateMeta(
-                                candId = cid,
-                                prefixMoves = res1.moves.subList(0, cp),
-                                supRole = supRole,
-                                huntPlan = hunt,
-                                pullBlockId = hunt.targetBlockId
-                            )
+                            candMeta[cid] = RescueCandidateMeta(cid, res1.moves.subList(0, cp), supRole, hunt)
                             if (batchInputs.size >= 12) break
                         }
                         if (batchInputs.size >= 12) break
@@ -667,7 +671,6 @@ class BotEngine(private val cfg: BotConfig) {
                     chosenFull = (winner.cleared == blocks.size && winner.effTrayLen <= 5)
                     val combined = ArrayList<SolverMove>(meta.prefixMoves.size + 1 + winner.moves.size)
                     combined.addAll(meta.prefixMoves)
-                    // Sentinel cmd=154 means pull Supporter's warehouse block after barrier!
                     combined.add(SolverMove(154, -1))
                     combined.addAll(winner.moves)
                     chosenMoves = combined
@@ -675,17 +678,12 @@ class BotEngine(private val cfg: BotConfig) {
 
                     if (chosenFull) {
                         val fc = fullClears.incrementAndGet()
-                        BotLogBus.log(
-                            "[TRIO CO-OP] RESCUE FULL CLEAR ${winner.cleared}/${blocks.size} via ${meta.supRole} borrow (type=${meta.huntPlan.targetType}, cost=${meta.huntPlan.totalCost}) | Session $fc/${totalMatches.get()}"
-                        )
-                    } else {
-                        BotLogBus.log("[TRIO CO-OP] Improved to ${winner.cleared}/${blocks.size} via ${meta.supRole} borrow")
+                        BotLogBus.log("[TRIO CO-OP] RESCUE FULL CLEAR ${winner.cleared}/${blocks.size} via ${meta.supRole} | Session $fc/${totalMatches.get()}")
                     }
                 }
             }
         }
 
-        // Dispatch tasks to supporters
         if (coopBorrowPlan != null) {
             val (activeSup, huntPlan, _) = coopBorrowPlan
             sync.whPushedBarrier[activeSup] = CompletableDeferred()
@@ -732,9 +730,7 @@ class BotEngine(private val cfg: BotConfig) {
         val task = withTimeoutOrNull(18_000L) { taskDef.await() } ?: SupporterTask.Idle
 
         when (task) {
-            is SupporterTask.Idle -> {
-                BotLogBus.log("[$role] Staying IDLE (Leader solo-clearing).")
-            }
+            is SupporterTask.Idle -> BotLogBus.log("[$role] Staying IDLE (Leader solo-clearing).")
             is SupporterTask.PushWarehouse -> {
                 val plan = task.plan
                 BotLogBus.log("[$role] Running WH hunt (${plan.path.size} moves -> push ${plan.targetBlockId})...")
@@ -743,36 +739,29 @@ class BotEngine(private val cfg: BotConfig) {
                     if (!running.get() || !sess.isConnected) break
                     val now = NtpClock.trueUtcMs()
                     if (now < nextAt) delay((nextAt - now).toLong().coerceAtLeast(1L))
-                    sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", blocks[bi].id).put("block_state", 0), 2500L)
-                    nextAt = NtpClock.trueUtcMs() + 56L
+                    val p = JSONObject()
+                        .put("block_id", blocks[bi].id)
+                        .put("block_state", 0)
+                        .put("rid", sess.rid)
+                        .put("uid", sess.cred.uid)
+                    sess.sendRawCmd("CMD_TOUCH_BLOCK", p, 2000L)
+                    nextAt = NtpClock.trueUtcMs() + 58L
                 }
-                delay(120L)
-                val pushAck = sess.sendCmd(
-                    "CMD_CHOOSE_COMMON_BLOCK",
-                    JSONObject().put("id", plan.targetBlockId).put("type", plan.targetType),
-                    3000L
-                )
+                delay(90L)
+                // Exact three2.py WH Push (16): CMD_CHOOSE_COMMON_BLOCK with {"id": val, "type": 0, "rid": rid, "uid": uid}
+                val pushP = JSONObject()
+                    .put("id", plan.targetBlockId)
+                    .put("type", 0)
+                    .put("rid", sess.rid)
+                    .put("uid", sess.cred.uid)
+                val pushAck = sess.sendRawCmd("CMD_CHOOSE_COMMON_BLOCK", pushP, 2500L)
                 val ok = (pushAck?.optInt("code", -1) == 200)
-                BotLogBus.log("[$role] WH Push ${plan.targetBlockId} -> ${if (ok) "OK (200)" else "ERR (${pushAck?.optInt("code")})"}")
+                BotLogBus.log("[$role] WH Push (16) ${plan.targetBlockId} -> ${if (ok) "OK (200)" else "ERR (${pushAck?.optInt("code")})"}")
                 sync.whPushedBarrier.computeIfAbsent(role) { CompletableDeferred() }.complete(ok)
-            }
-            is SupporterTask.FarmDiamonds -> {
-                var nextAt = NtpClock.trueUtcMs()
-                for (bi in task.path) {
-                    if (!running.get() || !sess.isConnected) break
-                    val now = NtpClock.trueUtcMs()
-                    if (now < nextAt) delay((nextAt - now).toLong().coerceAtLeast(1L))
-                    sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", blocks[bi].id).put("block_state", 0), 2500L)
-                    nextAt = NtpClock.trueUtcMs() + 56L
-                }
-                sync.diamFarmDoneBarrier.computeIfAbsent(role) { CompletableDeferred() }.complete(true)
             }
         }
     }
 
-    // ---------------------------------------------------------
-    // LEADER EXECUTION + ZERO-JITTER 45s DUAL-FIRE
-    // ---------------------------------------------------------
     private suspend fun executeLeaderMovesAndFire(
         sess: WsSession,
         blocks: List<BlockInfo>,
@@ -787,7 +776,6 @@ class BotEngine(private val cfg: BotConfig) {
     ) {
         if (moves.isEmpty()) return
 
-        // Hold the very last pile touch (cmd==150) for exact 45s firing if full clear!
         var heldMoveIdx = -1
         var heldBlockId: String? = null
         if (isFullClear) {
@@ -814,7 +802,12 @@ class BotEngine(private val cfg: BotConfig) {
                     val b = blocks.getOrNull(m.value) ?: continue
                     val now = NtpClock.trueUtcMs()
                     if (now < nextAt) delay((nextAt - now).toLong().coerceAtLeast(1L))
-                    val ack = sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", b.id).put("block_state", 0), 2500L)
+                    val p = JSONObject()
+                        .put("block_id", b.id)
+                        .put("block_state", 0)
+                        .put("rid", sess.rid)
+                        .put("uid", sess.cred.uid)
+                    val ack = sess.sendRawCmd("CMD_TOUCH_BLOCK", p, 2000L)
                     val code = ack?.optInt("code", -1) ?: -1
                     if (code != 200) {
                         rejects++
@@ -824,56 +817,73 @@ class BotEngine(private val cfg: BotConfig) {
                 }
                 16 -> {
                     val b = blocks.getOrNull(m.value) ?: continue
-                    delay(90L)
-                    val ack = sess.sendCmd("CMD_CHOOSE_COMMON_BLOCK", JSONObject().put("id", b.id).put("type", b.type), 3000L)
+                    delay(80L)
+                    val p = JSONObject()
+                        .put("id", b.id)
+                        .put("type", 0)
+                        .put("rid", sess.rid)
+                        .put("uid", sess.cred.uid)
+                    val ack = sess.sendRawCmd("CMD_CHOOSE_COMMON_BLOCK", p, 2500L)
                     BotLogBus.log("Own WH Push (16) ${b.id} -> code=${ack?.optInt("code")}")
-                    nextAt = NtpClock.trueUtcMs() + 90.0
+                    nextAt = NtpClock.trueUtcMs() + 80.0
                 }
                 153 -> {
                     val b = blocks.getOrNull(m.value) ?: continue
-                    delay(90L)
-                    val ack = sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", b.id).put("block_state", 3), 3000L)
+                    delay(80L)
+                    val p = JSONObject()
+                        .put("id", b.id)
+                        .put("type", 0)
+                        .put("rid", sess.rid)
+                        .put("uid", sess.cred.uid)
+                    val ack = sess.sendRawCmd("CMD_USE_COMMON_BLOCK", p, 2500L)
                     BotLogBus.log("Own WH Pull (153) ${b.id} -> code=${ack?.optInt("code")}")
-                    nextAt = NtpClock.trueUtcMs() + 90.0
+                    nextAt = NtpClock.trueUtcMs() + 80.0
                 }
                 154 -> {
-                    // Co-op Supporter Warehouse Pull Barrier
                     if (coopBorrowRole != null && coopBorrowBlockId != null && sync != null) {
                         BotLogBus.log("Waiting for $coopBorrowRole WH push ($coopBorrowBlockId)...")
                         val barrier = sync.whPushedBarrier.computeIfAbsent(coopBorrowRole) { CompletableDeferred() }
                         withTimeoutOrNull(14_000L) { barrier.await() }
-                        delay(110L)
-                        val ack = sess.sendCmd("CMD_TOUCH_BLOCK", JSONObject().put("block_id", coopBorrowBlockId).put("block_state", 3), 3000L)
+                        delay(90L)
+                        val p = JSONObject()
+                            .put("id", coopBorrowBlockId)
+                            .put("type", 0)
+                            .put("rid", sess.rid)
+                            .put("uid", sess.cred.uid)
+                        val ack = sess.sendRawCmd("CMD_USE_COMMON_BLOCK", p, 2500L)
                         BotLogBus.log("Co-op WH Pull (153) $coopBorrowBlockId -> code=${ack?.optInt("code")}")
-                        nextAt = NtpClock.trueUtcMs() + 90.0
+                        nextAt = NtpClock.trueUtcMs() + 80.0
                     }
                 }
                 21 -> {
-                    delay(120L)
+                    delay(80L)
                     val tryTypes = listOf(m.value) + m.htFallbacks
                     var accepted = false
                     for (ht in tryTypes) {
-                        val ack = sess.sendCmd("CMD_CHOOSE_HOT_TIME_BLOCK", JSONObject().put("block_type", ht), 3000L)
-                        val code = ack?.optInt("code", -1) ?: -1
-                        if (code == 200) {
+                        val p = JSONObject()
+                            .put("block_type", ht)
+                            .put("rid", sess.rid)
+                            .put("uid", sess.cred.uid)
+                        val ack = sess.sendRawCmd("CMD_CHOOSE_HOT_TIME_BLOCK", p, 2500L)
+                        if (ack?.optInt("code", -1) == 200) {
                             BotLogBus.log("HOT TIME (21) ACCEPTED -> Type $ht")
                             accepted = true
                             break
                         }
                     }
                     if (!accepted) BotLogBus.log("HOT TIME (21) not accepted for type ${m.value}")
-                    delay(250L)
+                    delay(180L)
                     nextAt = NtpClock.trueUtcMs() + paceMs
                 }
             }
         }
 
         if (heldBlockId == null) {
-            BotLogBus.log("Match moves completed (no held 45s tile).")
+            BotLogBus.log("Match moves completed.")
             return
         }
 
-        // ---- ZERO-JITTER EXACT-SECOND LAUNCH ----
+        // ---- ZERO-JITTER 45s DUAL-FIRE (EXACT new.py / three2.py PROTOCOL) ----
         val warmRtt = sess.measureWarmRttMs(24.0)
         val nowElapsed = NtpClock.trueUtcMs() - startMs
         val remWaitMs = targetOffsetMs - nowElapsed - (warmRtt / 2.0)
@@ -885,49 +895,51 @@ class BotEngine(private val cfg: BotConfig) {
                 nowElapsed / 1000.0, warmRtt, heldBlockId, (remWaitMs / 1000.0).coerceAtLeast(0.0), targetOffsetMs / 1000.0
             )
         )
-        onStatusUpdate(String.format(Locale.US, "RID %d | Holding for %.2fs...", sess.rid, targetOffsetMs / 1000.0))
+        onStatusUpdate(String.format(Locale.US, "RID %d | Holding 45s...", sess.rid))
 
-        // Phase 1: Coarse sleep until ~2.2s before launch
-        val wakeEarlyMs = startMs + targetOffsetMs - 2200.0
+        val wakeEarlyMs = startMs + targetOffsetMs - 2100.0
         while (running.get() && NtpClock.trueUtcMs() < wakeEarlyMs) {
             val left = (wakeEarlyMs - NtpClock.trueUtcMs()).toLong()
             delay(left.coerceAtMost(250L).coerceAtLeast(5L))
         }
 
-        // Optional Fresh-WS push-slot reclaim ONLY if user explicitly enabled Verify Event 4
         var fireSess = sess
         var freshSess: WsSession? = null
         if (cfg.verifyEvent4FreshWs && running.get()) {
             val fs = WsSession(sess.cred, cfg.wsUrl, httpClient)
             fs.rid = sess.rid
-            if (fs.connect(3000L)) {
-                val ent = fs.sendCmd("CMD_ENTER_GAME", JSONObject(), 1800L, overrideRid = sess.rid)
+            if (fs.connect(2500L)) {
+                val ent = fs.sendEnterGame(sess.rid, 1500L)
                 if (ent?.optInt("code", -1) == 200) {
                     freshSess = fs
                     fireSess = fs
-                    BotLogBus.log("[FRESH-WS] Connected & reclaimed push slot for Event 4 verification")
+                    BotLogBus.log("[FRESH-WS] Reclaimed push slot for Event 4 verification")
                 } else {
                     fs.close()
                 }
             }
         }
 
-        // Phase 2: Fresh warm RTT right before launch + pre-serialize exact JSON frames
         val finalRtt = fireSess.measureWarmRttMs(warmRtt)
         val sendAtMs = startMs + targetOffsetMs - (finalRtt / 2.0)
 
-        val (heldPid, heldJson) = fireSess.buildPacketJson(
+        val (heldPid, heldJson) = fireSess.buildRawPacket(
             "CMD_TOUCH_BLOCK",
-            JSONObject().put("block_id", heldBlockId).put("block_state", 0),
-            overrideRid = sess.rid
+            JSONObject()
+                .put("block_id", heldBlockId)
+                .put("block_state", 0)
+                .put("rid", sess.rid)
+                .put("uid", sess.cred.uid)
         )
-        val (propPid, propJson) = fireSess.buildPacketJson(
+        // Exact new.py / three2.py Hammer Prop: prop_id = "4-$uid" (NO block_id field!)
+        val (propPid, propJson) = fireSess.buildRawPacket(
             "CMD_USE_PROP",
-            JSONObject().put("prop_id", "3-${sess.cred.uid}").put("block_id", "p"),
-            overrideRid = sess.rid
+            JSONObject()
+                .put("prop_id", "4-${sess.cred.uid}")
+                .put("rid", sess.rid)
+                .put("uid", sess.cred.uid)
         )
 
-        // Phase 3: Medium sleep -> Tight spin-wait to sub-millisecond accuracy
         while (running.get()) {
             val rem = sendAtMs - NtpClock.trueUtcMs()
             if (rem <= 0.0) break
@@ -944,8 +956,8 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val actualSendElapsed = NtpClock.trueUtcMs() - startMs
-        val heldAckDef = fireSess.sendRawWithTracker(heldPid, heldJson)
-        val propAckDef = fireSess.sendRawWithTracker(propPid, propJson)
+        val heldAckDef = fireSess.sendPrebuiltWithTracker(heldPid, heldJson)
+        val propAckDef = fireSess.sendPrebuiltWithTracker(propPid, propJson)
 
         val estHitElapsed = actualSendElapsed + finalRtt / 2.0
         BotLogBus.log(
@@ -957,37 +969,35 @@ class BotEngine(private val cfg: BotConfig) {
             )
         )
 
-        val heldAck = withTimeoutOrNull(2500L) { heldAckDef?.await() }
-        val propAck = withTimeoutOrNull(2500L) { propAckDef?.await() }
+        val heldAck = withTimeoutOrNull(2000L) { heldAckDef?.await() }
+        val propAck = withTimeoutOrNull(2000L) { propAckDef?.await() }
         val hCode = heldAck?.optInt("code", -1) ?: -1
         val pCode = propAck?.optInt("code", -1) ?: -1
 
-        // Check Event 4 if received (either via Fresh-WS or Main-WS)
         val ev4 = withTimeoutOrNull(if (freshSess != null) 2500L else 600L) {
             fireSess.event4Channel.receive()
         }
         if (ev4 != null) {
-            val em = ev4.optJSONObject("message")
-            val passedSec = em?.optInt("passed_time", -1) ?: -1
-            val isWin = em?.optBoolean("is_win", false) ?: false
+            val em = extractMsgDict(ev4)
+            val passedSec = em.optInt("passed_time", -1)
+            val isWin = em.optBoolean("is_win", false)
             val targetSec = cfg.targetDisplaySec
             val verdict = when {
                 passedSec == targetSec -> "EXACT ${targetSec}s!"
-                passedSec < targetSec -> "EARLY (${passedSec}s < ${targetSec}s)"
-                else -> "LATE (${passedSec}s > ${targetSec}s)"
+                passedSec < targetSec -> "EARLY (${passedSec}s)"
+                else -> "LATE (${passedSec}s)"
             }
             BotLogBus.log("EVENT 4 | passed_time=${passedSec}s | is_win=$isWin -> $verdict | ACKs: Held=$hCode Prop=$pCode")
-            onStatusUpdate("Last Match: ${passedSec}s ($verdict) | Waiting...")
+            onStatusUpdate("Last: ${passedSec}s | Waiting...")
 
-            // Gentle auto-calibration if off target
             if (passedSec in 1 until targetSec) {
-                timingCalibMs = (timingCalibMs + 90.0).coerceIn(-600.0, 600.0)
+                timingCalibMs = (timingCalibMs + 120.0).coerceIn(-380.0, 380.0)
             } else if (passedSec > targetSec) {
-                timingCalibMs = (timingCalibMs - 90.0).coerceIn(-600.0, 600.0)
+                timingCalibMs = (timingCalibMs - 120.0).coerceIn(-380.0, 380.0)
             }
         } else {
-            BotLogBus.log("Finish ACKs: Held=$hCode | Prop=$pCode (WePlay UI handles Win screen directly)")
-            onStatusUpdate("Finished RID ${sess.rid} (Held=$hCode) | Waiting...")
+            BotLogBus.log("Finish ACKs: Held=$hCode | Prop=$pCode")
+            onStatusUpdate("Finished RID ${sess.rid} | Waiting...")
         }
 
         freshSess?.close()

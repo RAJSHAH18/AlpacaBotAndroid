@@ -744,7 +744,7 @@ class BotEngine(private val cfg: BotConfig) {
 
         val p1Moves = res1?.moves ?: emptyList()
         val p1Cleared = res1?.cleared ?: 0
-        val p1Tray = res1?.tray_left ?: 6
+        val p1Tray = res1?.effTrayLen ?: 6
         val isSoloFull = (p1Cleared >= n && p1Tray <= 6)
 
         if (isSoloFull) {
@@ -821,7 +821,7 @@ class BotEngine(private val cfg: BotConfig) {
             mCtx.prefixDoneEvent.complete(true)
         }
 
-        val planJob = async(Dispatchers.Default) {
+        val planJob = CoroutineScope(Dispatchers.Default).async {
             planMultiRoundCoop(
                 leaderBlocks = leaderBlocks,
                 leaderTopo = leaderTopo,
@@ -851,7 +851,7 @@ class BotEngine(private val cfg: BotConfig) {
             mCtx.prefixDoneEvent.complete(true)
         }
 
-        val planResult = planJob.await()
+        val planResult: CoopPlanOutput = planJob.await()
         mCtx.supActions = planResult.supActions
         val kActs = planResult.supActions.size
         mCtx.leaderReadyEvents = List(kActs) { CompletableDeferred() }
@@ -2118,4 +2118,5 @@ class BotEngine(private val cfg: BotConfig) {
             }
         }
     }
+}
 }

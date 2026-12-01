@@ -1,0 +1,44 @@
+name: Build AlpacaBot Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android CMake 3.22.1 & SDK 35 installed
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.11.1'
+          cache-provider: basic
+
+      - name: Build Debug APK (with -O3 Native ARM64 C++17 Solver)
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename APK for direct download
+        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaBot-v1.0.apk
+
+      - name: Upload Direct-Download APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: AlpacaBot-v1.0.apk
+          archive: false
+          if-no-files-found: error

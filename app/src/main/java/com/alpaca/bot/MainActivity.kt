@@ -81,7 +81,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
-    private lateinit var btnUdpTest: TextView
     private lateinit var btnCopyLog: TextView
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
@@ -92,15 +91,13 @@ class MainActivity : AppCompatActivity() {
     private var secretsMasked: Boolean = false
     private var isBindingUi: Boolean = false
 
-    private var pendingVpnAction: String = WePlayCaptureVpnService.ACTION_START_CAPTURE
-
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startWePlayVpnWithAction(pendingVpnAction)
+            startWePlayCaptureService()
         } else {
-            Toast.makeText(this, "VPN permission is needed for WePlay capture", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "VPN permission is needed for one-time WePlay auto-setup", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -150,7 +147,6 @@ class MainActivity : AppCompatActivity() {
         etSup2Uid = findViewById(R.id.etSup2Uid)
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
-        btnUdpTest = findViewById(R.id.btnUdpTest)
         btnCopyLog = findViewById(R.id.btnCopyLog)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
@@ -222,7 +218,6 @@ class MainActivity : AppCompatActivity() {
         btnFloat.setOnClickListener { toggleFloatingButton() }
         cardStatFloat.setOnClickListener { toggleFloatingButton() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
-        btnUdpTest.setOnClickListener { toggleUdpTestCapture() }
         btnCopyLog.setOnClickListener {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro Log", tvLog.text.toString()))
@@ -250,35 +245,17 @@ class MainActivity : AppCompatActivity() {
             launchWePlayApp()
             return
         }
-        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_CAPTURE
         val prepIntent = VpnService.prepare(this)
         if (prepIntent != null) {
             vpnPermissionLauncher.launch(prepIntent)
         } else {
-            startWePlayVpnWithAction(pendingVpnAction)
+            startWePlayCaptureService()
         }
     }
 
-    private fun toggleUdpTestCapture() {
-        if (UdpTestStateBus.running.value) {
-            val stopIntent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-                action = WePlayCaptureVpnService.ACTION_STOP_UDP_TEST
-            }
-            try { startService(stopIntent) } catch (_: Exception) { UdpTestStateBus.setRunning(false) }
-            return
-        }
-        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_UDP_TEST
-        val prepIntent = VpnService.prepare(this)
-        if (prepIntent != null) {
-            vpnPermissionLauncher.launch(prepIntent)
-        } else {
-            startWePlayVpnWithAction(pendingVpnAction)
-        }
-    }
-
-    private fun startWePlayVpnWithAction(actionName: String) {
+    private fun startWePlayCaptureService() {
         val intent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-            action = actionName
+            action = WePlayCaptureVpnService.ACTION_START_CAPTURE
         }
         ContextCompat.startForegroundService(this, intent)
     }
@@ -543,19 +520,6 @@ class MainActivity : AppCompatActivity() {
                     btnFloat.setBackgroundResource(R.drawable.bg_btn_float)
                     tvStatFloat.text = "Off"
                     tvStatFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
-                }
-            }
-        }
-        uiScope.launch {
-            UdpTestStateBus.running.collectLatest { udpOn ->
-                if (udpOn) {
-                    btnUdpTest.text = "Stop UDP"
-                    btnUdpTest.setBackgroundResource(R.drawable.bg_chip_amber)
-                    btnUdpTest.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_amber))
-                } else {
-                    btnUdpTest.text = "UDP Test"
-                    btnUdpTest.setBackgroundResource(R.drawable.bg_chip_indigo)
-                    btnUdpTest.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
                 }
             }
         }

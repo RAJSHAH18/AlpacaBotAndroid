@@ -51,32 +51,21 @@ object CaptureStateBus {
     }
 }
 
-object UdpTestStateBus {
-    private val _running = MutableStateFlow(false)
-    val running: StateFlow<Boolean> = _running
-
-    fun setRunning(v: Boolean) {
-        _running.value = v
-    }
-}
-
 class WePlayCaptureVpnService : VpnService() {
 
     companion object {
         const val ACTION_START_CAPTURE = "com.alpaca.bot.ACTION_START_CAPTURE"
         const val ACTION_STOP_CAPTURE = "com.alpaca.bot.ACTION_STOP_CAPTURE"
-        const val ACTION_START_UDP_TEST = "com.alpaca.bot.ACTION_START_UDP_TEST"
-        const val ACTION_STOP_UDP_TEST = "com.alpaca.bot.ACTION_STOP_UDP_TEST"
         private const val CAPTURE_CHANNEL_ID = "alpaca_capture_channel"
         private const val CAPTURE_NOTIF_ID = 4601
 
-        // Crazy Alpaca game server IP (strict /32 route — zero other traffic ever enters the VPN)
+        // Crazy Alpaca game server IP (TCP 14501)
         private const val TARGET_IP_STR = "35.154.196.40"
         private const val TARGET_PORT = 14501
-        // Separate UDP test route (WePlay Cloudflare Spectrum UDP 11000 only)
-        private const val UDP_TEST_ROUTE_NET = "172.65.0.0"
-        private const val UDP_TEST_ROUTE_PREFIX = 16
-        private const val UDP_TEST_PORT = 11000
+        // WePlay Cloudflare Spectrum UDP 11000 block (wpdid + hex secret on WePlay open)
+        private const val UDP_ROUTE_NET = "172.65.0.0"
+        private const val UDP_ROUTE_PREFIX = 16
+        private const val UDP_TARGET_PORT = 11000
         private const val TUN_IP_STR = "10.215.173.1"
 
         val WEPLAY_PACKAGES = listOf(
@@ -110,7 +99,8 @@ class WePlayCaptureVpnService : VpnService() {
 
     private val svcScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = AtomicBoolean(false)
-    private val captured = AtomicBoolean(false)
+    private val udpCaptured = AtomicBoolean(false)
+    private val crazyCaptured = AtomicBoolean(false)
     private val pktCount = AtomicInteger(0)
     private val tunWriteLock = Any()
     private val rng = Random()
@@ -152,7 +142,6 @@ class WePlayCaptureVpnService : VpnService() {
         @Volatile var closed: Boolean = false
     }
 
-    @Volatile private var isUdpTestMode: Boolean = false
     private val conns = ConcurrentHashMap<Int, TcpConn>()
     private val udpConns = ConcurrentHashMap<Int, UdpConn>()
 
@@ -163,25 +152,10 @@ class WePlayCaptureVpnService : VpnService() {
                 stopCapture(resetIfNotSuccess = true)
                 return START_NOT_STICKY
             }
-            ACTION_STOP_UDP_TEST -> {
-                BotLogBus.log("UDP Test: Stopped by user")
-                stopCapture(resetIfNotSuccess = true)
-                return START_NOT_STICKY
-            }
-            ACTION_START_UDP_TEST -> {
-                if (active.compareAndSet(false, true)) {
-                    isUdpTestMode = true
-                    captured.set(false)
-                    pktCount.set(0)
-                    UdpTestStateBus.setRunning(true)
-                    startCaptureSession()
-                }
-                return START_NOT_STICKY
-            }
             ACTION_START_CAPTURE, null -> {
                 if (active.compareAndSet(false, true)) {
-                    isUdpTestMode = false
-                    captured.set(false)
+                    udpCaptured.set(false)
+                    crazyCaptured.set(false)
                     pktCount.set(0)
                     startCaptureSession()
                 }
@@ -214,17 +188,14 @@ class WePlayCaptureVpnService : VpnService() {
         val openPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
 
         val cancelIntent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-            action = if (isUdpTestMode) ACTION_STOP_UDP_TEST else ACTION_STOP_CAPTURE
+            action = ACTION_STOP_CAPTURE
         }
         val cancelPi = PendingIntent.getService(this, 11, cancelIntent, piFlags)
 
-        val title = if (isUdpTestMode) "Alpaca Pro • UDP 11000 Test" else "Alpaca Pro • One-Time Setup"
-        val body = if (isUdpTestMode) "Open WePlay once to capture UDP wpdid packet" else "Open WePlay & enter Crazy Alpaca once to auto-save"
-
         return NotificationCompat.Builder(this, CAPTURE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bot_notif)
-            .setContentTitle(title)
-            .setContentText(body)
+            .setContentTitle("Alpaca Pro • One-Time Setup")
+            .setContentText("Open WePlay & enter Crazy Alpaca once to auto-save")
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(0, 0, true)
@@ -243,15 +214,12 @@ class WePlayCaptureVpnService : VpnService() {
         }
 
         val builder = Builder()
-            .setSession(if (isUdpTestMode) "Alpaca UDP 11000 Test" else "Alpaca One-Time WePlay Setup")
+            .setSession("Alpaca One-Time WePlay Setup")
             .setMtu(1500)
-            .setBlocking(true) // CRITICAL: prevents non-blocking EAGAIN from aborting FileInputStream.read()!
+            .setBlocking(true)
             .addAddress(TUN_IP_STR, 24)
-        if (isUdpTestMode) {
-            builder.addRoute(UDP_TEST_ROUTE_NET, UDP_TEST_ROUTE_PREFIX)
-        } else {
-            builder.addRoute(TARGET_IP_STR, 32)
-        }
+            .addRoute(TARGET_IP_STR, 32)
+            .addRoute(UDP_ROUTE_NET, UDP_ROUTE_PREFIX)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -267,7 +235,6 @@ class WePlayCaptureVpnService : VpnService() {
             } catch (_: Exception) {}
         }
         if (allowedPkgs.isEmpty()) {
-            // Fallback for cloned/custom WePlay packages: still routes ONLY 35.154.196.40/32
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {}
@@ -281,11 +248,7 @@ class WePlayCaptureVpnService : VpnService() {
         }
 
         if (pfd == null) {
-            if (isUdpTestMode) {
-                BotLogBus.log("UDP Test Error: VPN could not start")
-            } else {
-                CaptureStateBus.set(CaptureUiState.Error("VPN could not start. Tap Retry Auto and allow VPN."))
-            }
+            CaptureStateBus.set(CaptureUiState.Error("VPN could not start. Tap Retry Auto and allow VPN."))
             stopCapture(resetIfNotSuccess = false)
             return
         }
@@ -293,37 +256,23 @@ class WePlayCaptureVpnService : VpnService() {
         tunPfd = pfd
         tunOut = FileOutputStream(pfd.fileDescriptor)
         val scopeTag = if (allowedPkgs.isNotEmpty()) allowedPkgs.joinToString(",") else "IP-only"
-        if (isUdpTestMode) {
-            BotLogBus.log("UDP Test: VPN active [$scopeTag] -> $UDP_TEST_ROUTE_NET/$UDP_TEST_ROUTE_PREFIX (port $UDP_TEST_PORT). Open WePlay now...")
-        } else {
-            BotLogBus.log("Setup: VPN active [$scopeTag] -> $TARGET_IP_STR:$TARGET_PORT")
-            CaptureStateBus.set(CaptureUiState.Listening("Open WePlay & enter Crazy Alpaca once..."))
-        }
+        BotLogBus.log("Setup: VPN active [$scopeTag] (UDP 11000 + Crazy 14501)")
+        CaptureStateBus.set(CaptureUiState.Listening("Open WePlay (UDP) -> Enter Crazy Alpaca once..."))
 
-        // Diagnostic hint if 0 packets arrive after 18s
         hintJob?.cancel()
         hintJob = svcScope.launch {
             delay(18_000L)
-            if (active.get() && !captured.get() && pktCount.get() == 0) {
-                if (isUdpTestMode) {
-                    BotLogBus.log("UDP Test: No UDP 11000 packets yet — close & reopen WePlay fresh")
-                } else {
-                    BotLogBus.log("Setup: No WePlay packets yet — exit Crazy Alpaca and re-enter it fresh")
-                }
+            if (active.get() && !crazyCaptured.get() && pktCount.get() == 0) {
+                BotLogBus.log("Setup: No WePlay packets yet — reopen WePlay & enter Crazy Alpaca fresh")
             }
         }
 
-        // Auto-cancel after 3 minutes so VPN never lingers
         timeoutJob?.cancel()
         timeoutJob = svcScope.launch {
             delay(180_000L)
-            if (active.get() && !captured.get()) {
-                if (isUdpTestMode) {
-                    BotLogBus.log("UDP Test: Timed out (packets seen=${pktCount.get()})")
-                } else {
-                    BotLogBus.log("Setup Error: Timed out (packets seen=${pktCount.get()})")
-                    CaptureStateBus.set(CaptureUiState.Error("Setup timed out. Tap Auto-Capture again when ready."))
-                }
+            if (active.get() && !crazyCaptured.get()) {
+                BotLogBus.log("Setup Error: Timed out (packets seen=${pktCount.get()})")
+                CaptureStateBus.set(CaptureUiState.Error("Setup timed out. Tap Auto-Capture again when ready."))
                 stopCapture(resetIfNotSuccess = false)
             }
         }
@@ -369,11 +318,12 @@ class WePlayCaptureVpnService : VpnService() {
         val ihl = (pkt[0].toInt() and 0x0F) * 4
         if (ihl < 20 || len < ihl + 8) return
         val proto = pkt[9].toInt() and 0xFF
-        if (proto == 17 && isUdpTestMode) {
+
+        if (proto == 17) {
             handleOutgoingUdpPacket(pkt, len, ihl)
             return
         }
-        if (proto != 6 || len < ihl + 20) return // TCP only
+        if (proto != 6 || len < ihl + 20) return // TCP
 
         val ipTotalLen = (((pkt[2].toInt() and 0xFF) shl 8) or (pkt[3].toInt() and 0xFF)).coerceAtMost(len)
         val srcIp = pkt.copyOfRange(12, 16)
@@ -403,13 +353,14 @@ class WePlayCaptureVpnService : VpnService() {
         if (isSyn && !isAck) {
             val existing = conns[srcPort]
             if (existing != null && !existing.closed && existing.initClientSynSeq == seq) {
-                // Ignore duplicate SYN retransmit while upstream connect is in progress
                 return
             }
             closeConn(srcPort)
             val initSrvSeq = (rng.nextInt() and 0x7FFFFFFF).toLong() + 1000L
-            val dstIpStr = "${dstIp[0].toInt() and 0xFF}.${dstIp[1].toInt() and 0xFF}.${dstIp[2].toInt() and 0xFF}.${dstIp[3].toInt() and 0xFF}"
-            BotLogBus.log("Setup: WePlay connected -> $dstIpStr:$dstPort")
+            if (dstPort == TARGET_PORT) {
+                val dstIpStr = "${dstIp[0].toInt() and 0xFF}.${dstIp[1].toInt() and 0xFF}.${dstIp[2].toInt() and 0xFF}.${dstIp[3].toInt() and 0xFF}"
+                BotLogBus.log("Setup: Crazy Alpaca connected -> $dstIpStr:$dstPort")
+            }
             val conn = TcpConn(
                 clientIp = srcIp,
                 clientPort = srcPort,
@@ -470,17 +421,17 @@ class WePlayCaptureVpnService : VpnService() {
 
         val fwd = bytesToForward
         if (fwd != null && fwd.isNotEmpty()) {
-            // Inspect outgoing WePlay packets (HTTP Upgrade WS URL + first WS frame + raw JSON)
-            if (!isUdpTestMode && !captured.get()) {
+            // Inspect ONLY Crazy Alpaca port 14501 outgoing WebSocket frames for uid + secret
+            if (conn.serverPort == TARGET_PORT && !crazyCaptured.get()) {
                 val creds = conn.clientSniffer.feed(fwd) { diagMsg ->
                     BotLogBus.log("Setup: $diagMsg")
                 }
                 if (creds != null) {
-                    onCredentialsCaptured(creds.first, creds.second)
+                    onCrazyCredentialsCaptured(creds.first, creds.second)
                 }
             }
 
-            // Strict FIFO queue to real WePlay server (preserves exact TCP byte order!)
+            // Strict FIFO queue to real server
             conn.toServer.trySend(fwd)
         }
 
@@ -492,14 +443,8 @@ class WePlayCaptureVpnService : VpnService() {
     private suspend fun openUpstreamConnection(conn: TcpConn) {
         val sock = Socket()
         try {
-            // CRITICAL: An unbound Java Socket() has fd = -1 so VpnService.protect(sock) ALWAYS returns false!
-            // Binding to ephemeral port 0 allocates the native OS socket fd first so protect(sock) succeeds.
             sock.bind(InetSocketAddress(0))
-            val protectedOk = protect(sock)
-            if (!protectedOk) {
-                // Safe to continue because com.alpaca.bot is already excluded from the VPN route
-                BotLogBus.log("Setup: Bypass protect fallback (app excluded from VPN)")
-            }
+            protect(sock)
             val addr = InetAddress.getByAddress(conn.serverIp)
             sock.connect(InetSocketAddress(addr, conn.serverPort), 6000)
             sock.tcpNoDelay = true
@@ -529,7 +474,6 @@ class WePlayCaptureVpnService : VpnService() {
                 }
             }
 
-            // Upstream -> TUN reader loop (also inspects server responses for WS URL / uid / secret!)
             val inp = sock.getInputStream()
             val rbuf = ByteArray(1360)
             while (active.get() && !conn.closed) {
@@ -537,18 +481,18 @@ class WePlayCaptureVpnService : VpnService() {
                 if (n <= 0) break
                 val chunk = rbuf.copyOf(n)
 
-                if (!isUdpTestMode && !captured.get()) {
+                if (conn.serverPort == TARGET_PORT && !crazyCaptured.get()) {
                     val creds = conn.serverSniffer.feed(chunk) { diagMsg ->
                         BotLogBus.log("Setup: $diagMsg")
                     }
                     if (creds != null) {
-                        onCredentialsCaptured(creds.first, creds.second)
+                        onCrazyCredentialsCaptured(creds.first, creds.second)
                     }
                 }
 
                 synchronized(conn.stateLock) {
                     if (!conn.closed) {
-                        sendTcpToTun(conn, flags = 0x18, payload = chunk) // PSH + ACK
+                        sendTcpToTun(conn, flags = 0x18, payload = chunk)
                         conn.serverSeq = (conn.serverSeq + n.toLong()) and 0xFFFFFFFFL
                     }
                 }
@@ -556,17 +500,17 @@ class WePlayCaptureVpnService : VpnService() {
 
             synchronized(conn.stateLock) {
                 if (!conn.closed) {
-                    sendTcpToTun(conn, flags = 0x11, payload = null) // FIN + ACK
+                    sendTcpToTun(conn, flags = 0x11, payload = null)
                     conn.serverSeq = (conn.serverSeq + 1L) and 0xFFFFFFFFL
                 }
             }
         } catch (e: Exception) {
-            if (active.get() && !captured.get()) {
+            if (active.get() && !crazyCaptured.get() && conn.serverPort == TARGET_PORT) {
                 BotLogBus.log("Setup Error: Upstream failed (${e.javaClass.simpleName}: ${e.message})")
             }
             synchronized(conn.stateLock) {
                 if (!conn.closed) {
-                    sendTcpToTun(conn, flags = 0x14, payload = null) // RST + ACK
+                    sendTcpToTun(conn, flags = 0x14, payload = null)
                 }
             }
         } finally {
@@ -590,12 +534,12 @@ class WePlayCaptureVpnService : VpnService() {
         val payload = pkt.copyOfRange(payloadOff, payloadOff + payloadLen)
         val dstIpStr = "${dstIp[0].toInt() and 0xFF}.${dstIp[1].toInt() and 0xFF}.${dstIp[2].toInt() and 0xFF}.${dstIp[3].toInt() and 0xFF}"
 
-        // Inspect UDP payload for wpdid_ (e.g. port 11000)
-        if (!captured.get() && (dstPort == UDP_TEST_PORT || containsAscii(payload, "wpdid_"))) {
+        // Step 1 on WePlay open: capture UDP 11000 wpdid_ + 32-hex full string and log it (keep VPN running for Crazy!)
+        if (!udpCaptured.get() && (dstPort == UDP_TARGET_PORT || containsAscii(payload, "wpdid_"))) {
             inspectUdpWpdidPacket(dstIpStr, dstPort, payload)
         }
 
-        // Forward UDP datagram cleanly through a bound + protected DatagramSocket so WePlay stays smooth
+        // Forward UDP datagram cleanly so WePlay works with zero errors
         val conn = udpConns.computeIfAbsent(srcPort) {
             val ds = DatagramSocket(null)
             try {
@@ -646,7 +590,6 @@ class WePlayCaptureVpnService : VpnService() {
         val totalLen = ipHdrLen + udpHdrLen + payload.size
         val pkt = ByteArray(totalLen)
 
-        // IPv4 Header (server -> client)
         pkt[0] = 0x45
         pkt[1] = 0x00
         pkt[2] = ((totalLen ushr 8) and 0xFF).toByte()
@@ -664,7 +607,6 @@ class WePlayCaptureVpnService : VpnService() {
         pkt[10] = ((ipSum ushr 8) and 0xFF).toByte()
         pkt[11] = (ipSum and 0xFF).toByte()
 
-        // UDP Header (serverPort -> clientPort)
         val u = ipHdrLen
         val udpLen = udpHdrLen + payload.size
         pkt[u] = ((conn.serverPort ushr 8) and 0xFF).toByte()
@@ -721,9 +663,9 @@ class WePlayCaptureVpnService : VpnService() {
     private fun inspectUdpWpdidPacket(dstIpStr: String, dstPort: Int, payload: ByteArray) {
         val wIdx = indexOfAscii(payload, "wpdid_")
         if (wIdx < 0) return
-        if (!captured.compareAndSet(false, true)) return
+        if (!udpCaptured.compareAndSet(false, true)) return
 
-        // 1. Exact protobuf length-prefixed WPDID extraction (avoids trailing varint bytes like "08 P")
+        // Exact protobuf length-prefixed WPDID extraction (avoids trailing varint bytes)
         var wpdidVal: String? = null
         if (wIdx >= 1) {
             val declaredLen = payload[wIdx - 1].toInt() and 0xFF
@@ -739,7 +681,6 @@ class WePlayCaptureVpnService : VpnService() {
             }
         }
 
-        // Convert entire payload into clean printable text (preserves every readable string in exact order)
         val sbFull = StringBuilder(payload.size)
         var lastWasSpace = false
         for (bRaw in payload) {
@@ -761,11 +702,9 @@ class WePlayCaptureVpnService : VpnService() {
             wpdidVal = m?.value ?: "not-parsed"
         }
 
-        // 2. Extract 32-char hex token above wpdid_ (e.g. f6d2faaa0055f71202395a4661be4c4e)
         val hexMatch = Regex("(?<![0-9a-fA-F])([0-9a-fA-F]{32})(?![0-9a-fA-F])").find(fullReadable)
         val hexToken = hexMatch?.groupValues?.get(1) ?: ""
 
-        // 3. Extract the clean full segment starting from the 32-hex secret through the end of WPDID
         val fullSegment = if (hexToken.isNotEmpty()) {
             val sPos = fullReadable.indexOf(hexToken)
             val ePos = fullReadable.indexOf(wpdidVal)
@@ -784,16 +723,15 @@ class WePlayCaptureVpnService : VpnService() {
         }
         BotLogBus.log("UDP WPDID: $wpdidVal")
         BotLogBus.log("UDP Full String: $fullSegment")
-        BotLogBus.log("UDP Test: Auto-stopped ✓ (Tap Copy to copy log)")
 
-        svcScope.launch {
-            delay(550L)
-            stopCapture(resetIfNotSuccess = false)
+        // Keep VPN alive so user can now enter Crazy Alpaca for UID & Secret!
+        if (!crazyCaptured.get()) {
+            CaptureStateBus.set(CaptureUiState.Listening("UDP Captured ✓ — Now enter Crazy Alpaca once..."))
         }
     }
 
-    private fun onCredentialsCaptured(uid: Long, secret: String) {
-        if (!captured.compareAndSet(false, true)) return
+    private fun onCrazyCredentialsCaptured(uid: Long, secret: String) {
+        if (!crazyCaptured.compareAndSet(false, true)) return
 
         val prev = BotConfig.load(this)
         prev.copy(
@@ -820,7 +758,6 @@ class WePlayCaptureVpnService : VpnService() {
         val totalLen = ipHdrLen + tcpHdrLen + payLen
         val pkt = ByteArray(totalLen)
 
-        // IPv4 Header (server -> client)
         pkt[0] = 0x45
         pkt[1] = 0x00
         pkt[2] = ((totalLen ushr 8) and 0xFF).toByte()
@@ -838,7 +775,6 @@ class WePlayCaptureVpnService : VpnService() {
         pkt[10] = ((ipSum ushr 8) and 0xFF).toByte()
         pkt[11] = (ipSum and 0xFF).toByte()
 
-        // TCP Header (serverPort -> clientPort)
         val t = ipHdrLen
         pkt[t] = ((conn.serverPort ushr 8) and 0xFF).toByte()
         pkt[t + 1] = (conn.serverPort and 0xFF).toByte()
@@ -857,7 +793,7 @@ class WePlayCaptureVpnService : VpnService() {
             System.arraycopy(payload, 0, pkt, t + tcpHdrLen, payLen)
         }
 
-        val tcpSum = computeTcpChecksum(pkt, t, tcpHdrLen + payLen, conn.serverIp, conn.clientIp)
+        val tcpSum = computeL4Checksum(pkt, t, tcpHdrLen + payLen, conn.serverIp, conn.clientIp, proto = 6)
         pkt[t + 16] = ((tcpSum ushr 8) and 0xFF).toByte()
         pkt[t + 17] = (tcpSum and 0xFF).toByte()
 
@@ -891,14 +827,13 @@ class WePlayCaptureVpnService : VpnService() {
         for (k in keys) closeConn(k)
         val uKeys = udpConns.keys.toList()
         for (uk in uKeys) closeUdpConn(uk)
-        UdpTestStateBus.setRunning(false)
 
         try { tunOut?.close() } catch (_: Exception) {}
         tunOut = null
         try { tunPfd?.close() } catch (_: Exception) {}
         tunPfd = null
 
-        if (!isUdpTestMode && resetIfNotSuccess && !captured.get()) {
+        if (resetIfNotSuccess && !crazyCaptured.get()) {
             CaptureStateBus.reset()
         }
 
@@ -957,10 +892,6 @@ class WePlayCaptureVpnService : VpnService() {
         return (sum.inv() and 0xFFFFL).toInt()
     }
 
-    private fun computeTcpChecksum(pkt: ByteArray, tcpOff: Int, tcpLen: Int, srcIp: ByteArray, dstIp: ByteArray): Int {
-        return computeL4Checksum(pkt, tcpOff, tcpLen, srcIp, dstIp, proto = 6)
-    }
-
     private fun computeL4Checksum(pkt: ByteArray, l4Off: Int, l4Len: Int, srcIp: ByteArray, dstIp: ByteArray, proto: Int): Int {
         var sum = 0L
         sum += (((srcIp[0].toInt() and 0xFF) shl 8) or (srcIp[1].toInt() and 0xFF)).toLong()
@@ -988,11 +919,6 @@ class WePlayCaptureVpnService : VpnService() {
 
 /**
  * Bidirectional HTTP/1.1 + RFC 6455 WebSocket + RFC 7692 permessage-deflate sniffer.
- * Extracts `uid` and `secret` from:
- *  - HTTP Upgrade request / query string / headers (e.g. GET /ws?uid=...&secret=...)
- *  - HTTP response headers or body
- *  - Masked OR unmasked WebSocket frames (both plain UTF-8 AND permessage-deflate RSV1 compressed)
- *  - Raw plaintext JSON streams
  */
 class WsStreamSniffer(private val isClientToServer: Boolean) {
     private var buf = ByteArray(0)
@@ -1017,7 +943,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
             buf = buf.copyOfRange(buf.size - 32_768, buf.size)
         }
 
-        // Fast raw-text check (catches plain JSON or query params even before full frame framing)
         val rawStr = String(chunk, Charsets.UTF_8)
         extractUidAndSecret(rawStr)?.let { return it }
 
@@ -1036,7 +961,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
             if (fromHdr != null) return fromHdr
         }
 
-        // Parse RFC 6455 WebSocket frames
         while (buf.size >= 2) {
             val b0 = buf[0].toInt() and 0xFF
             val rsv1 = (b0 and 0x40) != 0
@@ -1128,7 +1052,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
         val curInf = inflater ?: Inflater(true).also { inflater = it }
         runInflater(curInf)?.let { return it }
 
-        // Retry with a fresh stateless Inflater if server disabled context takeover
         val fresh = Inflater(true)
         inflater = fresh
         return runInflater(fresh) ?: compressed
@@ -1148,7 +1071,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
     private fun extractUidAndSecret(text: String): Pair<Long, String>? {
         if (!text.contains("secret", ignoreCase = true) || !text.contains("uid", ignoreCase = true)) return null
 
-        // 1. Structured JSON (handles CMD_HEART_BEAT, CMD_ENTER_GAME, nested param, or top-level)
         try {
             val root = JSONObject(text)
             val param = root.optJSONObject("param") ?: root
@@ -1159,7 +1081,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
             }
         } catch (_: Exception) {}
 
-        // 2. JSON regex fallback
         val jsm = jsonSecretRegex.find(text)
         val jum = jsonUidRegex.find(text)
         if (jsm != null && jum != null) {
@@ -1168,7 +1089,6 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
             if (uid > 10_000L && sec.length >= 8) return uid to sec
         }
 
-        // 3. URL query / form-encoded fallback (?uid=...&secret=...)
         val qsm = querySecretRegex.find(text)
         val qum = queryUidRegex.find(text)
         if (qsm != null && qum != null) {

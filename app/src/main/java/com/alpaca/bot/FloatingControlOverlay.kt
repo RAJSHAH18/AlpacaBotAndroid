@@ -11,15 +11,19 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -30,6 +34,7 @@ object FloatingControlOverlay {
     private var dotView: View? = null
     private var tvStageTitle: TextView? = null
     private var btnCollapse: TextView? = null
+    private var btnClose: TextView? = null
     private var progressPanel: LinearLayout? = null
     private var tvBlocks: TextView? = null
     private var miniProgress: ProgressBar? = null
@@ -37,6 +42,9 @@ object FloatingControlOverlay {
     private var obsJob: Job? = null
     private var isCollapsed: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val _visibleFlow = MutableStateFlow(false)
+    val visibleFlow: StateFlow<Boolean> = _visibleFlow
 
     val isShowing: Boolean get() = rootView != null
 
@@ -52,22 +60,24 @@ object FloatingControlOverlay {
         val windowManager = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = windowManager
 
-        val dp = appCtx.resources.displayMetrics.density
+        val metrics = appCtx.resources.displayMetrics
+        val dp = metrics.density
         fun Int.dp(): Int = (this * dp).toInt()
+        val touchSlop = ViewConfiguration.get(appCtx).scaledTouchSlop.coerceAtLeast(10.dp())
 
         val container = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
-            minimumWidth = 148.dp()
+            minimumWidth = 166.dp()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EB111827"))
-                cornerRadius = 18.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#666366F1"))
+                setColor(Color.parseColor("#F00C1324"))
+                cornerRadius = 20.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#776366F1"))
             }
-            elevation = 10.dp().toFloat()
+            elevation = 12.dp().toFloat()
         }
 
-        // Top Header Row: status dot + stage label + collapse toggle
+        // Top Header Row: live dot + stage label + minimize (–) + close/remove (✕)
         val headerRow = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -85,7 +95,7 @@ object FloatingControlOverlay {
 
         val stageTitle = TextView(appCtx).apply {
             text = "Ready"
-            textSize = 11f
+            textSize = 11.5f
             setTextColor(Color.parseColor("#F8FAFC"))
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -95,20 +105,42 @@ object FloatingControlOverlay {
         val collapseBtn = TextView(appCtx).apply {
             text = "–"
             textSize = 13f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#CBD5E1"))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(6.dp(), 0, 2.dp(), 0)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#22304C"))
+                cornerRadius = 8.dp().toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
+                marginStart = 6.dp()
+            }
+        }
+
+        val closeBtn = TextView(appCtx).apply {
+            text = "✕"
+            textSize = 11f
+            setTextColor(Color.parseColor("#FDA4AF"))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#33F43F5E"))
+                cornerRadius = 8.dp().toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
+                marginStart = 5.dp()
+            }
         }
 
         headerRow.addView(dot)
         headerRow.addView(stageTitle)
         headerRow.addView(collapseBtn)
+        headerRow.addView(closeBtn)
 
-        // Expandable Progress Panel (Block Counter + Live Bar)
+        // Expandable Progress Panel (Live Block Counter + Gradient Bar)
         val progPanel = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 6.dp(), 0, 6.dp())
+            setPadding(0, 7.dp(), 0, 7.dp())
         }
 
         val blocksTxt = TextView(appCtx).apply {
@@ -133,13 +165,13 @@ object FloatingControlOverlay {
         progPanel.addView(blocksTxt)
         progPanel.addView(bar)
 
-        // Action Start / Stop Button
+        // Full-Width Tactile START / STOP Button
         val toggleBtn = TextView(appCtx).apply {
-            text = if (BotLogBus.running.value) "STOP" else "START"
-            textSize = 12f
+            text = if (BotLogBus.running.value) "■  STOP" else "▶  START"
+            textSize = 12.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(12.dp(), 7.dp(), 12.dp(), 7.dp())
+            setPadding(12.dp(), 8.dp(), 12.dp(), 8.dp())
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 setColor(if (BotLogBus.running.value) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
@@ -176,14 +208,14 @@ object FloatingControlOverlay {
             y = 160.dp()
         }
 
-        // Smooth drag anywhere on the card
+        // Responsive drag + tap detector with proper scaledTouchSlop (fixes taps being eaten as drags!)
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
-        var moved = false
+        var dragging = false
 
-        fun makeDragListener(onTap: (() -> Unit)?): View.OnTouchListener {
+        fun makeInteractiveTouch(pressFeedbackView: View?, onTap: (() -> Unit)?): View.OnTouchListener {
             return View.OnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -191,24 +223,37 @@ object FloatingControlOverlay {
                         initY = params.y
                         touchX = event.rawX
                         touchY = event.rawY
-                        moved = false
+                        dragging = false
+                        pressFeedbackView?.alpha = 0.72f
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - touchX).toInt()
                         val dy = (event.rawY - touchY).toInt()
-                        if (abs(dx) > 6 || abs(dy) > 6) moved = true
-                        params.x = initX + dx
-                        params.y = initY + dy
-                        try {
-                            windowManager.updateViewLayout(container, params)
-                        } catch (_: Exception) {}
+                        if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            dragging = true
+                            pressFeedbackView?.alpha = 1.0f
+                        }
+                        if (dragging) {
+                            val maxX = (metrics.widthPixels - container.width).coerceAtLeast(0)
+                            val maxY = (metrics.heightPixels - container.height).coerceAtLeast(0)
+                            params.x = (initX + dx).coerceIn(0, maxX)
+                            params.y = (initY + dy).coerceIn(0, maxY)
+                            try {
+                                windowManager.updateViewLayout(container, params)
+                            } catch (_: Exception) {}
+                        }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) {
+                        pressFeedbackView?.alpha = 1.0f
+                        if (!dragging) {
                             onTap?.invoke()
                         }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        pressFeedbackView?.alpha = 1.0f
                         true
                     }
                     else -> false
@@ -216,14 +261,21 @@ object FloatingControlOverlay {
             }
         }
 
-        container.setOnTouchListener(makeDragListener(null))
-        headerRow.setOnTouchListener(makeDragListener(null))
-        progPanel.setOnTouchListener(makeDragListener(null))
-        toggleBtn.setOnTouchListener(makeDragListener { onFloatingStartStopClicked(appCtx) })
-        collapseBtn.setOnTouchListener(makeDragListener {
+        container.setOnTouchListener(makeInteractiveTouch(null, null))
+        headerRow.setOnTouchListener(makeInteractiveTouch(null, null))
+        progPanel.setOnTouchListener(makeInteractiveTouch(null, null))
+        toggleBtn.setOnTouchListener(makeInteractiveTouch(toggleBtn) { onFloatingStartStopClicked(appCtx) })
+        collapseBtn.setOnTouchListener(makeInteractiveTouch(collapseBtn) {
             isCollapsed = !isCollapsed
             progPanel.visibility = if (isCollapsed) View.GONE else View.VISIBLE
+            container.minimumWidth = if (isCollapsed) 128.dp() else 166.dp()
             collapseBtn.text = if (isCollapsed) "+" else "–"
+        })
+        closeBtn.setOnTouchListener(makeInteractiveTouch(closeBtn) {
+            if (BotLogBus.running.value) {
+                BotEngineController.stop(appCtx, preserveCompleted = false)
+            }
+            hide()
         })
 
         try {
@@ -232,34 +284,31 @@ object FloatingControlOverlay {
             dotView = dot
             tvStageTitle = stageTitle
             btnCollapse = collapseBtn
+            btnClose = closeBtn
             progressPanel = progPanel
             tvBlocks = blocksTxt
             miniProgress = bar
             btnToggle = toggleBtn
             isCollapsed = false
+            _visibleFlow.value = true
             startObserving()
         } catch (_: Exception) {}
     }
 
     private fun onFloatingStartStopClicked(appCtx: Context) {
         if (BotLogBus.running.value) {
-            val stopIntent = Intent(appCtx, BotForegroundService::class.java).apply {
-                action = BotForegroundService.ACTION_STOP
-            }
-            appCtx.startService(stopIntent)
+            BotEngineController.stop(appCtx, preserveCompleted = false)
         } else {
             val cfg = BotConfig.load(appCtx)
             if (cfg.leaderUid <= 0L || cfg.leaderSecret.isBlank()) {
+                Toast.makeText(appCtx, "Enter your Leader UID & Secret in Alpaca Pro first", Toast.LENGTH_SHORT).show()
                 val openMain = Intent(appCtx, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 appCtx.startActivity(openMain)
                 return
             }
-            val startIntent = Intent(appCtx, BotForegroundService::class.java).apply {
-                action = BotForegroundService.ACTION_START
-            }
-            ContextCompat.startForegroundService(appCtx, startIntent)
+            BotEngineController.start(appCtx)
         }
     }
 
@@ -269,7 +318,7 @@ object FloatingControlOverlay {
             launch {
                 BotLogBus.running.collectLatest { isRunning ->
                     val b = btnToggle ?: return@collectLatest
-                    b.text = if (isRunning) "STOP" else "START"
+                    b.text = if (isRunning) "■  STOP" else "▶  START"
                     val bg = b.background as? GradientDrawable
                     bg?.setColor(if (isRunning) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
                 }
@@ -284,14 +333,14 @@ object FloatingControlOverlay {
                     title.text = when (p.stageBadge) {
                         "STAGE 1" -> "Stage 1"
                         "STAGE 2" -> "Stage 2"
-                        "FINISHING" -> "Finishing"
-                        "COMPLETE" -> "Complete ✓"
+                        "FINISHING" -> "Hold 45s"
+                        "COMPLETE" -> "Done ✓"
                         "WAITING" -> "Waiting..."
                         else -> "Ready"
                     }
 
                     blocks.text = if (p.totalBlocks > 0) {
-                        "${p.clearedBlocks} / ${p.totalBlocks} blocks (${p.percent}%)"
+                        "${p.clearedBlocks} / ${p.totalBlocks} • ${p.percent}%"
                     } else {
                         p.headline
                     }
@@ -302,7 +351,7 @@ object FloatingControlOverlay {
                         "COMPLETE" -> "#10B981"
                         "STAGE 1", "STAGE 2" -> "#6366F1"
                         "FINISHING" -> "#F59E0B"
-                        "WAITING" -> "#38BDF8"
+                        "WAITING" -> "#0EA5E9"
                         else -> "#64748B"
                     }
                     dot?.setColor(Color.parseColor(dotColor))
@@ -324,9 +373,11 @@ object FloatingControlOverlay {
         dotView = null
         tvStageTitle = null
         btnCollapse = null
+        btnClose = null
         progressPanel = null
         tvBlocks = null
         miniProgress = null
         btnToggle = null
+        _visibleFlow.value = false
     }
 }

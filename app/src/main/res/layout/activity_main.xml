@@ -11,17 +11,24 @@
         android:orientation="vertical"
         android:padding="18dp">
 
-        <!-- Header Bar -->
+        <!-- Modern Top App Bar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="14dp">
+            android:paddingBottom="16dp">
+
+            <ImageView
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:contentDescription="Alpaca Pro"
+                android:src="@drawable/ic_launcher_brand" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -30,16 +37,17 @@
                     android:layout_height="wrap_content"
                     android:text="Alpaca Pro"
                     android:textColor="@color/text_primary"
-                    android:textSize="24sp"
+                    android:textSize="21sp"
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvLiveHeaderState"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Smart Match Assistant"
+                    android:layout_marginTop="1dp"
+                    android:text="● Standby"
                     android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -50,23 +58,24 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:paddingStart="12dp"
-                android:paddingTop="6dp"
+                android:paddingTop="7dp"
                 android:paddingEnd="12dp"
-                android:paddingBottom="6dp"
-                android:text="Battery"
+                android:paddingBottom="7dp"
+                android:text="Fix Battery"
                 android:textColor="@color/accent_amber"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Live Match Progress Card -->
+        <!-- Hero Live Dashboard Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_card"
+            android:background="@drawable/bg_hero_card"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="18dp">
 
+            <!-- 3-Step Visual Match Stepper -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -74,23 +83,79 @@
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tvStageBadge"
-                    android:layout_width="wrap_content"
+                    android:id="@+id/stepStage1"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_chip_indigo"
-                    android:paddingStart="10dp"
-                    android:paddingTop="4dp"
-                    android:paddingEnd="10dp"
-                    android:paddingBottom="4dp"
-                    android:text="READY"
-                    android:textColor="@color/text_primary"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_step_idle"
+                    android:gravity="center"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:text="1 • Stage 1"
+                    android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <View
-                    android:layout_width="0dp"
+                    android:layout_width="10dp"
                     android:layout_height="1dp"
-                    android:layout_weight="1" />
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@color/stroke_subtle" />
+
+                <TextView
+                    android:id="@+id/stepStage2"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_step_idle"
+                    android:gravity="center"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:text="2 • Stage 2"
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:layout_width="10dp"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@color/stroke_subtle" />
+
+                <TextView
+                    android:id="@+id/stepFinish"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_step_idle"
+                    android:gravity="center"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:text="3 • 45s Win"
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Live Headline + Percent -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:gravity="bottom"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvBlockCounter"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Ready to Play"
+                    android:textColor="@color/text_primary"
+                    android:textSize="25sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvPercent"
@@ -98,26 +163,16 @@
                     android:layout_height="wrap_content"
                     android:text="0%"
                     android:textColor="@color/accent_emerald"
-                    android:textSize="16sp"
+                    android:textSize="18sp"
                     android:textStyle="bold" />
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvBlockCounter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="Ready to Play"
-                android:textColor="@color/text_primary"
-                android:textSize="22sp"
-                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvStatusDetail"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:text="Tap Start to connect and wait for your match"
+                android:layout_marginTop="4dp"
+                android:text="Tap Start or open the Floating Widget over WePlay"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
@@ -131,16 +186,17 @@
                 android:progress="0"
                 android:progressDrawable="@drawable/progress_gradient" />
 
+            <!-- Compact 3-Column Metrics -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="16dp"
                 android:orientation="horizontal">
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_subcard"
                     android:orientation="vertical"
@@ -149,16 +205,17 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="AUTO-STOP"
+                        android:text="MODE"
                         android:textColor="@color/text_muted"
                         android:textSize="10sp"
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/tvStatMode"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Active on Finish"
+                        android:text="Solo 1P"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
@@ -167,7 +224,8 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="5dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_subcard"
                     android:orientation="vertical"
@@ -176,7 +234,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="SESSION WINS"
+                        android:text="COMPLETED"
                         android:textColor="@color/text_muted"
                         android:textSize="10sp"
                         android:textStyle="bold" />
@@ -186,15 +244,46 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="0 Completed"
+                        android:text="0 Wins"
                         android:textColor="@color/accent_emerald"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/cardStatFloat"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_subcard"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:orientation="vertical"
+                    android:padding="10dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="WIDGET"
+                        android:textColor="@color/text_muted"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvStatFloat"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Off"
+                        android:textColor="@color/accent_cyan"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Primary Controls -->
+        <!-- Primary Action Buttons -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -204,14 +293,14 @@
             <TextView
                 android:id="@+id/btnStartStop"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1.55"
+                android:layout_height="56dp"
+                android:layout_marginEnd="10dp"
+                android:layout_weight="1.5"
                 android:background="@drawable/bg_btn_start"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="START"
+                android:text="▶  START"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -219,13 +308,13 @@
             <TextView
                 android:id="@+id/btnFloat"
                 android:layout_width="0dp"
-                android:layout_height="54dp"
+                android:layout_height="56dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_float"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="Floating: OFF"
+                android:text="Show Widget"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -250,11 +339,11 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="46dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_segment_container"
                 android:orientation="horizontal"
-                android:padding="3dp">
+                android:padding="4dp">
 
                 <TextView
                     android:id="@+id/tabSolo"
@@ -285,7 +374,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Collapsible Account Card -->
+        <!-- Auto-Saving Collapsible Account Credentials Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -304,13 +393,33 @@
                 android:orientation="horizontal">
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="ACCOUNT CREDENTIALS"
+                    android:text="ACCOUNTS"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSavedBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_chip_emerald"
+                    android:paddingStart="8dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="2dp"
+                    android:text="Saved ✓"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
 
                 <TextView
                     android:id="@+id/tvAccountToggle"
@@ -326,27 +435,47 @@
                 android:id="@+id/llAccountFields"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="12dp"
                 android:orientation="vertical">
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Main Account (Leader)"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Main Account (Leader)"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnMaskSecrets"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:padding="4dp"
+                        android:text="Hide Secret"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <EditText
                     android:id="@+id/etLeaderUid"
                     android:layout_width="match_parent"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="6dp"
                     android:background="@drawable/bg_input"
                     android:hint="Leader UID"
                     android:inputType="number"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
                     android:textColor="@color/text_primary"
                     android:textColorHint="@color/text_muted"
                     android:textSize="14sp" />
@@ -354,13 +483,13 @@
                 <EditText
                     android:id="@+id/etLeaderSecret"
                     android:layout_width="match_parent"
-                    android:layout_height="44dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/bg_input"
                     android:hint="Leader Secret"
                     android:inputType="textNoSuggestions"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
                     android:textColor="@color/text_primary"
                     android:textColorHint="@color/text_muted"
                     android:textSize="14sp" />
@@ -369,7 +498,7 @@
                     android:id="@+id/llSupporters"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="14dp"
                     android:orientation="vertical"
                     android:visibility="gone">
 
@@ -384,13 +513,13 @@
                     <EditText
                         android:id="@+id/etSup1Uid"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 1 UID"
                         android:inputType="number"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -398,13 +527,13 @@
                     <EditText
                         android:id="@+id/etSup1Secret"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 1 Secret"
                         android:inputType="textNoSuggestions"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -412,7 +541,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="14dp"
                         android:text="Supporter 2"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp"
@@ -421,13 +550,13 @@
                     <EditText
                         android:id="@+id/etSup2Uid"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 2 UID"
                         android:inputType="number"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -435,13 +564,13 @@
                     <EditText
                         android:id="@+id/etSup2Secret"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="46dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 2 Secret"
                         android:inputType="textNoSuggestions"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -449,11 +578,12 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Clean Activity Feed (Stage 1 / Stage 2 / Completion Milestones Only) -->
+        <!-- Minimal Activity Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
+            android:layout_marginBottom="8dp"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
             android:padding="14dp">
@@ -468,7 +598,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="MATCH ACTIVITY"
+                    android:text="ACTIVITY"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -489,7 +619,7 @@
             <ScrollView
                 android:id="@+id/svLog"
                 android:layout_width="match_parent"
-                android:layout_height="170dp"
+                android:layout_height="150dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_input"
                 android:padding="12dp">
@@ -498,8 +628,8 @@
                     android:id="@+id/tvLog"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:lineSpacingExtra="5dp"
-                    android:text="Ready. Tap Start or use the Floating Widget over WePlay."
+                    android:lineSpacingExtra="6dp"
+                    android:text="Ready. Enter your account and tap Start."
                     android:textColor="@color/text_primary"
                     android:textSize="13sp" />
             </ScrollView>

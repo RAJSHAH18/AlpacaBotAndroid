@@ -343,6 +343,8 @@ class BotEngine(private val cfg: BotConfig) {
         @Volatile var uiStageTitle: String = "Stage 1"
         @Volatile var uiCleared: Int = 0
         @Volatile var uiTotal: Int = 0
+        @Volatile var plannedCleared: Int = 0
+        @Volatile var plannedIsFull: Boolean = false
         val uiRemByType = ConcurrentHashMap<Int, Int>()
         val uiBlockTypeById = ConcurrentHashMap<String, Int>()
 
@@ -381,6 +383,8 @@ class BotEngine(private val cfg: BotConfig) {
             uiStageTitle = stageTitle
             uiCleared = 0
             uiTotal = blocks.size
+            plannedCleared = 0
+            plannedIsFull = false
             uiRemByType.clear()
             uiBlockTypeById.clear()
             for (b in blocks) {
@@ -859,6 +863,13 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val isFull = res.cleared >= blocks.size && res.effTrayLen <= 6
+        mCtx.plannedCleared = res.cleared
+        mCtx.plannedIsFull = isFull
+        if (isFull) {
+            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${res.cleared}/${blocks.size} blocks) ✓")
+        } else {
+            BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks)")
+        }
         val allCmds = ArrayList<ActionCmd>(res.moves.size)
         for (mv in res.moves) {
             when (mv.cmd) {
@@ -968,6 +979,14 @@ class BotEngine(private val cfg: BotConfig) {
             }
 
             val verified = verifyLeaderPlan(conv.moves, leaderTopo)
+            val soloPlanFull = verified.cleared >= n
+            mCtx.plannedCleared = verified.cleared
+            mCtx.plannedIsFull = soloPlanFull
+            if (soloPlanFull) {
+                BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${verified.cleared}/$n blocks) ✓")
+            } else {
+                BotLogBus.log("Stage 2 Planned: PARTIAL (${verified.cleared}/$n blocks)")
+            }
             val built = buildSegmentsFromVerified(
                 verified = verified,
                 leaderTopo = leaderTopo,
@@ -1072,6 +1091,14 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val planResult: CoopPlanOutput = planJob.await()
+        val coopPlanFull = planResult.cleared >= n
+        mCtx.plannedCleared = planResult.cleared
+        mCtx.plannedIsFull = coopPlanFull
+        if (coopPlanFull) {
+            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${planResult.cleared}/$n blocks) ✓")
+        } else {
+            BotLogBus.log("Stage 2 Planned: PARTIAL (${planResult.cleared}/$n blocks)")
+        }
         val acts: List<SupActionSpec> = planResult.supActions
         val kActs: Int = acts.size
         mCtx.supActions = acts
@@ -2649,7 +2676,11 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val hSeq = mCtx.heldSeq
-        val heldCleared = if (mCtx.uiTotal > 0) (mCtx.uiTotal - 1).coerceAtLeast(mCtx.uiCleared) else mCtx.uiCleared
+        val heldCleared = if (hSeq != null && mCtx.uiTotal > 0) {
+            (mCtx.uiTotal - 1).coerceAtLeast(mCtx.uiCleared)
+        } else {
+            mCtx.uiCleared.coerceAtMost(mCtx.uiTotal)
+        }
         BotLogBus.updateProgress(
             stageBadge = "FINISHING",
             headline = "Holding for Finish",
@@ -2843,23 +2874,41 @@ class BotEngine(private val cfg: BotConfig) {
 
     private fun finishMatchAndAutoStop(mCtx: MatchContext) {
         val total = mCtx.uiTotal
-        val wins = BotLogBus.incrementSessionWins()
+        val isFull = mCtx.plannedIsFull || (total > 0 && mCtx.uiCleared >= total)
+        val finalCleared = if (isFull && total > 0) {
+            total
+        } else if (total > 0) {
+            maxOf(mCtx.uiCleared, mCtx.plannedCleared).coerceAtMost(total)
+        } else {
+            mCtx.uiCleared
+        }
+        val finalPct = if (total > 0) ((finalCleared * 100) / total).coerceIn(0, 100) else 100
+        val wins = if (isFull) BotLogBus.incrementSessionWins() else BotLogBus.progress.value.sessionWins
         val summary = if (total > 0) {
-            "Stage 2 Complete ($total/$total blocks) • Auto-stopped"
+            if (isFull) "FULL PUZZLE ($total/$total blocks) • Auto-stopped"
+            else "PARTIAL ($finalCleared/$total blocks) • Auto-stopped"
         } else {
             "Stage 2 Complete • Auto-stopped"
         }
         BotLogBus.updateProgress(
             stageBadge = "COMPLETE",
-            headline = "Match Complete ✓",
-            detail = "Stage 2 finished • Auto-stopped cleanly",
-            clearedBlocks = total,
+            headline = if (isFull) "Full Puzzle Complete ✓" else "Partial ($finalCleared/$total)",
+            detail = if (isFull) "All $total blocks cleared • Auto-stopped" else "Cleared $finalCleared/$total blocks • Auto-stopped",
+            clearedBlocks = finalCleared,
             totalBlocks = total,
-            percent = 100,
+            percent = finalPct,
             isCompleted = true,
             sessionWins = wins
         )
-        BotLogBus.log("Stage 2 Complete ✓ — Auto-stopped")
+        if (total > 0) {
+            if (isFull) {
+                BotLogBus.log("Stage 2 Complete: FULL PUZZLE ($total/$total blocks) ✓ — Auto-stopped")
+            } else {
+                BotLogBus.log("Stage 2 Complete: PARTIAL ($finalCleared/$total blocks) — Auto-stopped")
+            }
+        } else {
+            BotLogBus.log("Stage 2 Complete ✓ — Auto-stopped")
+        }
         triggerAutoStopAfterCompletion(summary)
     }
 }

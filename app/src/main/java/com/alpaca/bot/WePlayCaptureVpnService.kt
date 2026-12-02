@@ -17,6 +17,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetAddress
@@ -25,6 +26,8 @@ import java.net.Socket
 import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.Inflater
 
 sealed class CaptureUiState {
     object Idle : CaptureUiState()
@@ -91,6 +94,7 @@ class WePlayCaptureVpnService : VpnService() {
     private val svcScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = AtomicBoolean(false)
     private val captured = AtomicBoolean(false)
+    private val pktCount = AtomicInteger(0)
     private val tunWriteLock = Any()
     private val rng = Random()
 
@@ -98,20 +102,24 @@ class WePlayCaptureVpnService : VpnService() {
     @Volatile private var tunOut: FileOutputStream? = null
     private var readerJob: Job? = null
     private var timeoutJob: Job? = null
+    private var hintJob: Job? = null
 
     private class TcpConn(
         val clientIp: ByteArray,
         val clientPort: Int,
         val serverIp: ByteArray,
         val serverPort: Int,
+        val initClientSynSeq: Long,
         var clientNextSeq: Long,
         var serverSeq: Long
     ) {
         val stateLock = Any()
         @Volatile var socket: Socket? = null
         @Volatile var closed: Boolean = false
+        @Volatile var synAckSent: Boolean = false
         val toServer = Channel<ByteArray>(Channel.UNLIMITED)
-        val sniffer = WsClientSniffer()
+        val clientSniffer = WsStreamSniffer(isClientToServer = true)
+        val serverSniffer = WsStreamSniffer(isClientToServer = false)
         var readerJob: Job? = null
         var writerJob: Job? = null
     }
@@ -121,12 +129,14 @@ class WePlayCaptureVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_CAPTURE -> {
+                BotLogBus.log("Setup: Cancelled by user")
                 stopCapture(resetIfNotSuccess = true)
                 return START_NOT_STICKY
             }
             ACTION_START_CAPTURE, null -> {
                 if (active.compareAndSet(false, true)) {
                     captured.set(false)
+                    pktCount.set(0)
                     startCaptureSession()
                 }
                 return START_NOT_STICKY
@@ -186,20 +196,25 @@ class WePlayCaptureVpnService : VpnService() {
         val builder = Builder()
             .setSession("Alpaca One-Time WePlay Setup")
             .setMtu(1500)
-            .addAddress(TUN_IP_STR, 32)
+            .setBlocking(true) // CRITICAL: prevents non-blocking EAGAIN from aborting FileInputStream.read()!
+            .addAddress(TUN_IP_STR, 24)
             .addRoute(TARGET_IP_STR, 32)
 
-        // Lock VPN strictly to WePlay packages if installed (zero other apps touched!)
-        var addedWePlay = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        // Lock VPN strictly to installed WePlay packages (zero other apps touched!)
+        val allowedPkgs = ArrayList<String>()
         for (pkg in WEPLAY_PACKAGES) {
             try {
                 builder.addAllowedApplication(pkg)
-                addedWePlay++
+                allowedPkgs.add(pkg)
             } catch (_: PackageManager.NameNotFoundException) {
             } catch (_: Exception) {}
         }
-        if (addedWePlay == 0) {
-            // Fallback if a cloned WePlay package is used: still route ONLY 35.154.196.40/32 and exclude ourselves
+        if (allowedPkgs.isEmpty()) {
+            // Fallback for cloned/custom WePlay packages: still routes ONLY 35.154.196.40/32
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {}
@@ -207,25 +222,38 @@ class WePlayCaptureVpnService : VpnService() {
 
         val pfd = try {
             builder.establish()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            BotLogBus.log("Setup Error: VPN establish failed (${e.message})")
             null
         }
 
         if (pfd == null) {
-            CaptureStateBus.set(CaptureUiState.Error("VPN permission was not granted. Try again."))
+            CaptureStateBus.set(CaptureUiState.Error("VPN could not start. Tap Retry Auto and allow VPN."))
             stopCapture(resetIfNotSuccess = false)
             return
         }
 
         tunPfd = pfd
         tunOut = FileOutputStream(pfd.fileDescriptor)
+        val scopeTag = if (allowedPkgs.isNotEmpty()) allowedPkgs.joinToString(",") else "IP-only"
+        BotLogBus.log("Setup: VPN active [$scopeTag] -> $TARGET_IP_STR:$TARGET_PORT")
         CaptureStateBus.set(CaptureUiState.Listening("Open WePlay & enter Crazy Alpaca once..."))
 
-        // Auto-cancel after 3 minutes so it never lingers if the user forgets
+        // Diagnostic hint if 0 packets arrive after 18s (e.g. user was already inside Crazy Alpaca before enabling VPN)
+        hintJob?.cancel()
+        hintJob = svcScope.launch {
+            delay(18_000L)
+            if (active.get() && !captured.get() && pktCount.get() == 0) {
+                BotLogBus.log("Setup: No WePlay packets yet — exit Crazy Alpaca and re-enter it fresh")
+            }
+        }
+
+        // Auto-cancel after 3 minutes so VPN never lingers
         timeoutJob?.cancel()
         timeoutJob = svcScope.launch {
             delay(180_000L)
             if (active.get() && !captured.get()) {
+                BotLogBus.log("Setup Error: Timed out (packets seen=${pktCount.get()})")
                 CaptureStateBus.set(CaptureUiState.Error("Setup timed out. Tap Auto-Capture again when ready."))
                 stopCapture(resetIfNotSuccess = false)
             }
@@ -236,15 +264,31 @@ class WePlayCaptureVpnService : VpnService() {
             val buf = ByteArray(32768)
             try {
                 while (active.get()) {
-                    val len = fis.read(buf)
-                    if (len <= 0) {
+                    val len = try {
+                        fis.read(buf)
+                    } catch (e: Exception) {
+                        val m = e.message ?: ""
+                        if (active.get() && (m.contains("EAGAIN") || m.contains("Try again"))) {
+                            delay(5L)
+                            continue
+                        }
+                        if (active.get()) {
+                            BotLogBus.log("Setup Error: TUN read stopped (${e.javaClass.simpleName}: $m)")
+                        }
+                        break
+                    }
+                    if (len < 0) break
+                    if (len == 0) {
                         delay(5L)
                         continue
                     }
+                    pktCount.incrementAndGet()
                     handleOutgoingIpv4Packet(buf, len)
                 }
-            } catch (_: Exception) {
-                // Normal on TUN close
+            } catch (e: Exception) {
+                if (active.get()) {
+                    BotLogBus.log("Setup Error: Reader failed (${e.message})")
+                }
             }
         }
     }
@@ -284,13 +328,21 @@ class WePlayCaptureVpnService : VpnService() {
         }
 
         if (isSyn && !isAck) {
+            val existing = conns[srcPort]
+            if (existing != null && !existing.closed && existing.initClientSynSeq == seq) {
+                // Ignore duplicate SYN retransmit while upstream connect is in progress
+                return
+            }
             closeConn(srcPort)
             val initSrvSeq = (rng.nextInt() and 0x7FFFFFFF).toLong() + 1000L
+            val dstIpStr = "${dstIp[0].toInt() and 0xFF}.${dstIp[1].toInt() and 0xFF}.${dstIp[2].toInt() and 0xFF}.${dstIp[3].toInt() and 0xFF}"
+            BotLogBus.log("Setup: WePlay connected -> $dstIpStr:$dstPort")
             val conn = TcpConn(
                 clientIp = srcIp,
                 clientPort = srcPort,
                 serverIp = dstIp,
                 serverPort = dstPort,
+                initClientSynSeq = seq,
                 clientNextSeq = (seq + 1L) and 0xFFFFFFFFL,
                 serverSeq = initSrvSeq
             )
@@ -308,7 +360,6 @@ class WePlayCaptureVpnService : VpnService() {
 
         synchronized(conn.stateLock) {
             if (payloadLen > 0) {
-                // Handle exact in-order or overlapping retransmit cleanly
                 val diff = ((seq - conn.clientNextSeq) and 0xFFFFFFFFL).toInt()
                 if (diff == 0) {
                     bytesToForward = pkt.copyOfRange(payloadOff, payloadOff + payloadLen)
@@ -323,7 +374,6 @@ class WePlayCaptureVpnService : VpnService() {
                     }
                     sendAckOnly = true
                 } else {
-                    // Out-of-order segment: send dup ACK for expected seq
                     sendAckOnly = true
                 }
             }
@@ -340,16 +390,18 @@ class WePlayCaptureVpnService : VpnService() {
                 sendTcpToTun(conn, flags = 0x10, payload = null)
             }
             if (handleClientFin) {
-                sendTcpToTun(conn, flags = 0x11, payload = null) // FIN + ACK
+                sendTcpToTun(conn, flags = 0x11, payload = null)
                 conn.serverSeq = (conn.serverSeq + 1L) and 0xFFFFFFFFL
             }
         }
 
         val fwd = bytesToForward
         if (fwd != null && fwd.isNotEmpty()) {
-            // Inspect WePlay port 14501 outgoing bytes for uid + secret!
-            if (conn.serverPort == TARGET_PORT && !captured.get()) {
-                val creds = conn.sniffer.feed(fwd)
+            // Inspect outgoing WePlay packets (HTTP Upgrade WS URL + first WS frame + raw JSON)
+            if (!captured.get()) {
+                val creds = conn.clientSniffer.feed(fwd) { diagMsg ->
+                    BotLogBus.log("Setup: $diagMsg")
+                }
                 if (creds != null) {
                     onCredentialsCaptured(creds.first, creds.second)
                 }
@@ -375,7 +427,6 @@ class WePlayCaptureVpnService : VpnService() {
             sock.tcpNoDelay = true
             conn.socket = sock
 
-            // Send SYN+ACK with MSS=1460 back to WePlay
             synchronized(conn.stateLock) {
                 if (conn.closed) {
                     try { sock.close() } catch (_: Exception) {}
@@ -384,9 +435,9 @@ class WePlayCaptureVpnService : VpnService() {
                 val mssOpt = byteArrayOf(0x02, 0x04, 0x05, 0xB4.toByte())
                 sendTcpToTun(conn, flags = 0x12, payload = null, tcpOptions = mssOpt)
                 conn.serverSeq = (conn.serverSeq + 1L) and 0xFFFFFFFFL
+                conn.synAckSent = true
             }
 
-            // Single dedicated FIFO writer coroutine guarantees exact TCP stream ordering
             val outStream = sock.getOutputStream()
             conn.writerJob = svcScope.launch {
                 try {
@@ -400,13 +451,23 @@ class WePlayCaptureVpnService : VpnService() {
                 }
             }
 
-            // Upstream -> TUN reader loop
+            // Upstream -> TUN reader loop (also inspects server responses for WS URL / uid / secret!)
             val inp = sock.getInputStream()
             val rbuf = ByteArray(1360)
             while (active.get() && !conn.closed) {
                 val n = inp.read(rbuf)
                 if (n <= 0) break
                 val chunk = rbuf.copyOf(n)
+
+                if (!captured.get()) {
+                    val creds = conn.serverSniffer.feed(chunk) { diagMsg ->
+                        BotLogBus.log("Setup: $diagMsg")
+                    }
+                    if (creds != null) {
+                        onCredentialsCaptured(creds.first, creds.second)
+                    }
+                }
+
                 synchronized(conn.stateLock) {
                     if (!conn.closed) {
                         sendTcpToTun(conn, flags = 0x18, payload = chunk) // PSH + ACK
@@ -421,7 +482,10 @@ class WePlayCaptureVpnService : VpnService() {
                     conn.serverSeq = (conn.serverSeq + 1L) and 0xFFFFFFFFL
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (active.get() && !captured.get()) {
+                BotLogBus.log("Setup Error: Upstream failed (${e.javaClass.simpleName}: ${e.message})")
+            }
             synchronized(conn.stateLock) {
                 if (!conn.closed) {
                     sendTcpToTun(conn, flags = 0x14, payload = null) // RST + ACK
@@ -435,7 +499,6 @@ class WePlayCaptureVpnService : VpnService() {
     private fun onCredentialsCaptured(uid: Long, secret: String) {
         if (!captured.compareAndSet(false, true)) return
 
-        // Save Solo Leader credentials permanently right away
         val prev = BotConfig.load(this)
         prev.copy(
             isTrioMode = false,
@@ -443,10 +506,9 @@ class WePlayCaptureVpnService : VpnService() {
             leaderSecret = secret
         ).save(this)
 
-        BotLogBus.log("Solo account auto-captured ✓ (UID $uid)")
+        BotLogBus.log("Setup Complete ✓ Solo UID $uid & Secret saved — VPN off")
         CaptureStateBus.set(CaptureUiState.Success(uid, secret))
 
-        // Let the current packet finish forwarding (~350ms) so WePlay stays smooth, then tear down VPN!
         svcScope.launch {
             delay(550L)
             stopCapture(resetIfNotSuccess = false)
@@ -470,10 +532,10 @@ class WePlayCaptureVpnService : VpnService() {
         val ipId = rng.nextInt(65535)
         pkt[4] = ((ipId ushr 8) and 0xFF).toByte()
         pkt[5] = (ipId and 0xFF).toByte()
-        pkt[6] = 0x40 // Don't Fragment
+        pkt[6] = 0x40
         pkt[7] = 0x00
-        pkt[8] = 64   // TTL
-        pkt[9] = 6    // TCP
+        pkt[8] = 64
+        pkt[9] = 6
         System.arraycopy(conn.serverIp, 0, pkt, 12, 4)
         System.arraycopy(conn.clientIp, 0, pkt, 16, 4)
         val ipSum = computeChecksum(pkt, 0, ipHdrLen)
@@ -490,7 +552,7 @@ class WePlayCaptureVpnService : VpnService() {
         writeU32(pkt, t + 8, conn.clientNextSeq)
         pkt[t + 12] = (((tcpHdrLen / 4) shl 4) and 0xF0).toByte()
         pkt[t + 13] = (flags and 0xFF).toByte()
-        pkt[t + 14] = 0xFF.toByte() // Window 65535
+        pkt[t + 14] = 0xFF.toByte()
         pkt[t + 15] = 0xFF.toByte()
         if (tcpOptions != null && optLen > 0) {
             System.arraycopy(tcpOptions, 0, pkt, t + 20, optLen)
@@ -522,6 +584,8 @@ class WePlayCaptureVpnService : VpnService() {
 
     private fun stopCapture(resetIfNotSuccess: Boolean) {
         active.set(false)
+        hintJob?.cancel()
+        hintJob = null
         timeoutJob?.cancel()
         timeoutJob = null
         readerJob?.cancel()
@@ -600,7 +664,7 @@ class WePlayCaptureVpnService : VpnService() {
         sum += (((srcIp[2].toInt() and 0xFF) shl 8) or (srcIp[3].toInt() and 0xFF)).toLong()
         sum += (((dstIp[0].toInt() and 0xFF) shl 8) or (dstIp[1].toInt() and 0xFF)).toLong()
         sum += (((dstIp[2].toInt() and 0xFF) shl 8) or (dstIp[3].toInt() and 0xFF)).toLong()
-        sum += 6L // TCP protocol
+        sum += 6L
         sum += tcpLen.toLong()
 
         var i = tcpOff
@@ -620,41 +684,60 @@ class WePlayCaptureVpnService : VpnService() {
 }
 
 /**
- * Parses HTTP/1.1 WebSocket Upgrade + RFC 6455 masked client-to-server WebSocket frames
- * to extract WePlay Crazy Alpaca `uid` and `secret` cleanly in one shot.
+ * Bidirectional HTTP/1.1 + RFC 6455 WebSocket + RFC 7692 permessage-deflate sniffer.
+ * Extracts `uid` and `secret` from:
+ *  - HTTP Upgrade request / query string / headers (e.g. GET /ws?uid=...&secret=...)
+ *  - HTTP response headers or body
+ *  - Masked OR unmasked WebSocket frames (both plain UTF-8 AND permessage-deflate RSV1 compressed)
+ *  - Raw plaintext JSON streams
  */
-class WsClientSniffer {
+class WsStreamSniffer(private val isClientToServer: Boolean) {
     private var buf = ByteArray(0)
     private var upgraded = false
-    private val secretRegex = Regex("\"secret\"\\s*:\\s*\"([A-Za-z0-9_\\-]{8,128})\"")
-    private val uidRegex = Regex("\"uid\"\\s*:\\s*\"?(\\d{5,15})\"?")
+    private var framesLogged = 0
+    private var inflater: Inflater? = null
+
+    private val jsonSecretRegex = Regex("\"secret\"\\s*:\\s*\"([A-Za-z0-9_\\-]{8,128})\"")
+    private val jsonUidRegex = Regex("\"uid\"\\s*:\\s*\"?(\\d{5,15})\"?")
+    private val querySecretRegex = Regex("(?:[?&]|\\b)secret=([A-Za-z0-9_\\-]{8,128})")
+    private val queryUidRegex = Regex("(?:[?&]|\\b)uid=(\\d{5,15})")
 
     @Synchronized
-    fun feed(chunk: ByteArray): Pair<Long, String>? {
+    fun feed(chunk: ByteArray, onDiag: (String) -> Unit): Pair<Long, String>? {
         if (chunk.isEmpty()) return null
         val merged = ByteArray(buf.size + chunk.size)
         System.arraycopy(buf, 0, merged, 0, buf.size)
         System.arraycopy(chunk, 0, merged, buf.size, chunk.size)
         buf = merged
 
-        // Keep memory bounded if non-WS data arrives
         if (buf.size > 262_144) {
             buf = buf.copyOfRange(buf.size - 32_768, buf.size)
         }
 
+        // Fast raw-text check (catches plain JSON or query params even before full frame framing)
+        val rawStr = String(chunk, Charsets.UTF_8)
+        extractUidAndSecret(rawStr)?.let { return it }
+
         if (!upgraded) {
             val endHdr = findHeaderEnd(buf)
             if (endHdr < 0) return null
-            // Also check if HTTP query string ever carries uid/secret
             val hdrText = String(buf, 0, endHdr, Charsets.UTF_8)
+            val firstLine = hdrText.lineSequence().firstOrNull()?.trim() ?: ""
+            if (firstLine.isNotEmpty()) {
+                val dir = if (isClientToServer) "WS Req" else "WS Resp"
+                onDiag("$dir -> ${firstLine.take(64)}")
+            }
             val fromHdr = extractUidAndSecret(hdrText)
             buf = buf.copyOfRange(endHdr + 4, buf.size)
             upgraded = true
             if (fromHdr != null) return fromHdr
         }
 
-        // Parse as many complete RFC 6455 WebSocket frames as available
+        // Parse RFC 6455 WebSocket frames
         while (buf.size >= 2) {
+            val b0 = buf[0].toInt() and 0xFF
+            val rsv1 = (b0 and 0x40) != 0
+            val opcode = b0 and 0x0F
             val b1 = buf[1].toInt() and 0xFF
             val masked = (b1 and 0x80) != 0
             var payLen = (b1 and 0x7F).toLong()
@@ -685,11 +768,7 @@ class WsClientSniffer {
 
             val payload = ByteArray(payLen.toInt())
             if (masked) {
-                val m0 = buf[pos]
-                val m1 = buf[pos + 1]
-                val m2 = buf[pos + 2]
-                val m3 = buf[pos + 3]
-                val mask = byteArrayOf(m0, m1, m2, m3)
+                val mask = byteArrayOf(buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3])
                 val pStart = pos + 4
                 for (i in payload.indices) {
                     payload[i] = (buf[pStart + i].toInt() xor mask[i and 3].toInt()).toByte()
@@ -700,11 +779,54 @@ class WsClientSniffer {
 
             buf = buf.copyOfRange(totalFrame, buf.size)
 
-            val text = String(payload, Charsets.UTF_8)
-            val found = extractUidAndSecret(text)
-            if (found != null) return found
+            if (opcode == 1 || opcode == 2 || opcode == 0) {
+                val finalBytes = if (rsv1) inflateDeflate(payload) else payload
+                val text = String(finalBytes, Charsets.UTF_8)
+                if (framesLogged < 2 && isClientToServer) {
+                    framesLogged++
+                    val cmdHint = try {
+                        JSONObject(text).optString("command", "")
+                    } catch (_: Exception) { "" }
+                    onDiag("WS Frame #$framesLogged (len=${finalBytes.size}, cmp=$rsv1${if (cmdHint.isNotEmpty()) ", $cmdHint" else ""})")
+                }
+                val found = extractUidAndSecret(text)
+                if (found != null) return found
+            }
         }
         return null
+    }
+
+    private fun inflateDeflate(compressed: ByteArray): ByteArray {
+        val withTail = ByteArray(compressed.size + 4)
+        System.arraycopy(compressed, 0, withTail, 0, compressed.size)
+        withTail[compressed.size] = 0x00
+        withTail[compressed.size + 1] = 0x00
+        withTail[compressed.size + 2] = 0xFF.toByte()
+        withTail[compressed.size + 3] = 0xFF.toByte()
+
+        fun runInflater(inf: Inflater): ByteArray? {
+            return try {
+                inf.setInput(withTail)
+                val out = ByteArrayOutputStream()
+                val tmp = ByteArray(2048)
+                while (!inf.needsInput() && !inf.finished()) {
+                    val n = inf.inflate(tmp)
+                    if (n > 0) out.write(tmp, 0, n) else break
+                }
+                val res = out.toByteArray()
+                if (res.isNotEmpty()) res else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val curInf = inflater ?: Inflater(true).also { inflater = it }
+        runInflater(curInf)?.let { return it }
+
+        // Retry with a fresh stateless Inflater if server disabled context takeover
+        val fresh = Inflater(true)
+        inflater = fresh
+        return runInflater(fresh) ?: compressed
     }
 
     private fun findHeaderEnd(data: ByteArray): Int {
@@ -719,8 +841,9 @@ class WsClientSniffer {
     }
 
     private fun extractUidAndSecret(text: String): Pair<Long, String>? {
-        if (!text.contains("secret") || !text.contains("uid")) return null
-        // 1. Structured JSON extraction first
+        if (!text.contains("secret", ignoreCase = true) || !text.contains("uid", ignoreCase = true)) return null
+
+        // 1. Structured JSON (handles CMD_HEART_BEAT, CMD_ENTER_GAME, nested param, or top-level)
         try {
             val root = JSONObject(text)
             val param = root.optJSONObject("param") ?: root
@@ -731,11 +854,24 @@ class WsClientSniffer {
             }
         } catch (_: Exception) {}
 
-        // 2. Regex fallback (works even on partial/nested frames)
-        val sm = secretRegex.find(text) ?: return null
-        val um = uidRegex.find(text) ?: return null
-        val sec = sm.groupValues[1].trim()
-        val uid = um.groupValues[1].toLongOrNull() ?: return null
-        return if (uid > 10_000L && sec.length >= 8) uid to sec else null
+        // 2. JSON regex fallback
+        val jsm = jsonSecretRegex.find(text)
+        val jum = jsonUidRegex.find(text)
+        if (jsm != null && jum != null) {
+            val sec = jsm.groupValues[1].trim()
+            val uid = jum.groupValues[1].toLongOrNull() ?: 0L
+            if (uid > 10_000L && sec.length >= 8) return uid to sec
+        }
+
+        // 3. URL query / form-encoded fallback (?uid=...&secret=...)
+        val qsm = querySecretRegex.find(text)
+        val qum = queryUidRegex.find(text)
+        if (qsm != null && qum != null) {
+            val sec = qsm.groupValues[1].trim()
+            val uid = qum.groupValues[1].toLongOrNull() ?: 0L
+            if (uid > 10_000L && sec.length >= 8) return uid to sec
+        }
+
+        return null
     }
 }

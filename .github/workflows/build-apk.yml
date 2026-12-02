@@ -34,11 +34,11 @@ jobs:
         run: gradle assembleDebug --stacktrace
 
       - name: Rename APK for direct download
-        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaPro-v3.2.1.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaPro-v3.2.2.apk
 
       - name: Upload Direct-Download APK
         uses: actions/upload-artifact@v7
         with:
-          path: AlpacaPro-v3.2.1.apk
+          path: AlpacaPro-v3.2.2.apk
           archive: false
           if-no-files-found: error

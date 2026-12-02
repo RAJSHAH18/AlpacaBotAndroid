@@ -2,7 +2,10 @@ package com.alpaca.bot
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.view.MotionEvent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
@@ -78,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
+    private lateinit var btnCopyLog: TextView
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
     private lateinit var tvLog: TextView
@@ -143,9 +147,23 @@ class MainActivity : AppCompatActivity() {
         etSup2Uid = findViewById(R.id.etSup2Uid)
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
+        btnCopyLog = findViewById(R.id.btnCopyLog)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
         tvLog = findViewById(R.id.tvLog)
+
+        // Prevent outer ScrollView from stealing vertical scroll gestures inside the Activity Log box
+        svLog.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
 
         loadConfigIntoUi()
         attachAutoSaveWatchers()
@@ -200,6 +218,11 @@ class MainActivity : AppCompatActivity() {
         btnFloat.setOnClickListener { toggleFloatingButton() }
         cardStatFloat.setOnClickListener { toggleFloatingButton() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
+        btnCopyLog.setOnClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro Log", tvLog.text.toString()))
+            Toast.makeText(this, "Activity log copied ✓", Toast.LENGTH_SHORT).show()
+        }
         btnClearLog.setOnClickListener { BotLogBus.clear() }
 
         observeEngineState()

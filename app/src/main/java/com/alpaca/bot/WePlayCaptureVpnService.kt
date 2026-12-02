@@ -419,11 +419,16 @@ class WePlayCaptureVpnService : VpnService() {
     private suspend fun openUpstreamConnection(conn: TcpConn) {
         val sock = Socket()
         try {
-            if (!protect(sock)) {
-                throw IllegalStateException("protect() failed")
+            // CRITICAL: An unbound Java Socket() has fd = -1 so VpnService.protect(sock) ALWAYS returns false!
+            // Binding to ephemeral port 0 allocates the native OS socket fd first so protect(sock) succeeds.
+            sock.bind(InetSocketAddress(0))
+            val protectedOk = protect(sock)
+            if (!protectedOk) {
+                // Safe to continue because com.alpaca.bot is already excluded from the VPN route
+                BotLogBus.log("Setup: Bypass protect fallback (app excluded from VPN)")
             }
             val addr = InetAddress.getByAddress(conn.serverIp)
-            sock.connect(InetSocketAddress(addr, conn.serverPort), 5000)
+            sock.connect(InetSocketAddress(addr, conn.serverPort), 6000)
             sock.tcpNoDelay = true
             conn.socket = sock
 
@@ -782,10 +787,12 @@ class WsStreamSniffer(private val isClientToServer: Boolean) {
             if (opcode == 1 || opcode == 2 || opcode == 0) {
                 val finalBytes = if (rsv1) inflateDeflate(payload) else payload
                 val text = String(finalBytes, Charsets.UTF_8)
-                if (framesLogged < 2 && isClientToServer) {
+                if (framesLogged < 3 && isClientToServer) {
                     framesLogged++
                     val cmdHint = try {
-                        JSONObject(text).optString("command", "")
+                        val jo = JSONObject(text)
+                        val cmd = jo.optString("command", "")
+                        if (cmd.isNotEmpty()) cmd else jo.keys().asSequence().take(4).joinToString(",")
                     } catch (_: Exception) { "" }
                     onDiag("WS Frame #$framesLogged (len=${finalBytes.size}, cmp=$rsv1${if (cmdHint.isNotEmpty()) ", $cmdHint" else ""})")
                 }

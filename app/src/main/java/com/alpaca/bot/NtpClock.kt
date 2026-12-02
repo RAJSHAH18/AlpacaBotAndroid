@@ -36,30 +36,45 @@ object NtpClock {
         return utcBaseMs + elapsedMs
     }
 
-    private fun queryHostOnce(host: String): Triple<Double, Double, String>? {
+    private data class NtpSample(
+        val rttSec: Double,
+        val trueUtcMs: Double,
+        val monoNs: Long
+    )
+
+    private fun queryHostOnce(host: String): NtpSample? {
         return try {
             val addr = InetAddress.getByName(host)
             val req = ByteArray(48)
             req[0] = 0x1B
 
             DatagramSocket().use { sock ->
-                sock.soTimeout = 1000
-                val t0Ns = SystemClock.elapsedRealtimeNanos()
-                val t0WallMs = System.currentTimeMillis().toDouble()
+                sock.soTimeout = 800
+                val t1Sec = System.currentTimeMillis() / 1000.0
+                val m1Ns = SystemClock.elapsedRealtimeNanos()
                 sock.send(DatagramPacket(req, req.size, addr, 123))
 
                 val respBuf = ByteArray(48)
                 val resp = DatagramPacket(respBuf, respBuf.size)
                 sock.receive(resp)
-                val t1Ns = SystemClock.elapsedRealtimeNanos()
+                val m4Ns = SystemClock.elapsedRealtimeNanos()
+                if (resp.length < 48) return null
 
-                val rttMs = (t1Ns - t0Ns) / 1_000_000.0
+                val elapsedSec = (m4Ns - m1Ns) / 1_000_000_000.0
+                val t4Sec = t1Sec + elapsedSec
+
                 val bb = ByteBuffer.wrap(respBuf)
-                val secUnsigned = bb.getInt(40).toLong() and 0xFFFFFFFFL
-                val fracUnsigned = bb.getInt(44).toLong() and 0xFFFFFFFFL
-                val srvMs = (secUnsigned - NTP_EPOCH_OFFSET_SEC) * 1000.0 + (fracUnsigned * 1000.0 / 4294967296.0)
-                val estUtcAtT0 = srvMs - (rttMs / 2.0)
-                Triple(rttMs, estUtcAtT0 - t0WallMs, host)
+                val rSec = bb.getInt(32).toLong() and 0xFFFFFFFFL
+                val rFrac = bb.getInt(36).toLong() and 0xFFFFFFFFL
+                val txSec = bb.getInt(40).toLong() and 0xFFFFFFFFL
+                val txFrac = bb.getInt(44).toLong() and 0xFFFFFFFFL
+
+                val t2Sec = (rSec - NTP_EPOCH_OFFSET_SEC).toDouble() + (rFrac.toDouble() / 4294967296.0)
+                val t3Sec = (txSec - NTP_EPOCH_OFFSET_SEC).toDouble() + (txFrac.toDouble() / 4294967296.0)
+                val offsetSec = ((t2Sec - t1Sec) + (t3Sec - t4Sec)) * 0.5
+                val ntpRttSec = maxOf(0.0, elapsedSec - maxOf(0.0, t3Sec - t2Sec))
+                val trueMs = (t4Sec + offsetSec) * 1000.0
+                NtpSample(ntpRttSec, trueMs, m4Ns)
             }
         } catch (_: Exception) {
             null
@@ -70,17 +85,15 @@ object NtpClock {
         val samples = coroutineScope {
             NTP_HOSTS.map { host ->
                 async {
-                    (0 until 2).mapNotNull { queryHostOnce(host) }.minByOrNull { it.first }
+                    (0 until 2).mapNotNull { queryHostOnce(host) }.minByOrNull { it.rttSec }
                 }
             }.awaitAll().filterNotNull()
         }
 
-        val best = samples.minByOrNull { it.first }
+        val best = samples.minByOrNull { it.rttSec }
         if (best != null) {
-            val nowNs = SystemClock.elapsedRealtimeNanos()
-            val nowWall = System.currentTimeMillis().toDouble()
-            monoBaseNs = nowNs
-            utcBaseMs = nowWall + best.second
+            monoBaseNs = best.monoNs
+            utcBaseMs = best.trueUtcMs
             isSynced = true
             true
         } else {

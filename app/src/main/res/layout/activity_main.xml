@@ -757,6 +757,23 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/btnUdpTest"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="12dp"
+                    android:background="@drawable/bg_chip_indigo"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingStart="9dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="9dp"
+                    android:paddingBottom="3dp"
+                    android:text="UDP Test"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/btnCopyLog"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

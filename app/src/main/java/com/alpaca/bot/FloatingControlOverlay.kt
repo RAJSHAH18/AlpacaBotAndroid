@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
@@ -12,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -25,9 +27,15 @@ import kotlin.math.abs
 object FloatingControlOverlay {
     private var wm: WindowManager? = null
     private var rootView: LinearLayout? = null
+    private var dotView: View? = null
+    private var tvStageTitle: TextView? = null
+    private var btnCollapse: TextView? = null
+    private var progressPanel: LinearLayout? = null
+    private var tvBlocks: TextView? = null
+    private var miniProgress: ProgressBar? = null
     private var btnToggle: TextView? = null
-    private var tvMiniStatus: TextView? = null
     private var obsJob: Job? = null
+    private var isCollapsed: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     val isShowing: Boolean get() = rootView != null
@@ -49,40 +57,105 @@ object FloatingControlOverlay {
 
         val container = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
+            setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
+            minimumWidth = 148.dp()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60F172A"))
+                setColor(Color.parseColor("#EB111827"))
                 cornerRadius = 18.dp().toFloat()
-                setStroke(2.dp(), Color.parseColor("#334155"))
+                setStroke(1.dp(), Color.parseColor("#666366F1"))
             }
-            elevation = 8.dp().toFloat()
+            elevation = 10.dp().toFloat()
         }
 
-        val toggleBtn = TextView(appCtx).apply {
-            text = if (BotLogBus.running.value) "STOP" else "START"
-            textSize = 13f
-            setTextColor(Color.BLACK)
-            gravity = Gravity.CENTER
-            setPadding(14.dp(), 6.dp(), 14.dp(), 6.dp())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        // Top Header Row: status dot + stage label + collapse toggle
+        val headerRow = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val dot = View(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(8.dp(), 8.dp()).apply {
+                marginEnd = 6.dp()
+            }
             background = GradientDrawable().apply {
-                setColor(if (BotLogBus.running.value) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
-                cornerRadius = 12.dp().toFloat()
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#64748B"))
             }
         }
 
-        val miniStatus = TextView(appCtx).apply {
-            text = "IDLE"
-            textSize = 10f
-            setTextColor(Color.parseColor("#CBD5E1"))
-            gravity = Gravity.CENTER
-            setPadding(0, 3.dp(), 0, 0)
+        val stageTitle = TextView(appCtx).apply {
+            text = "Ready"
+            textSize = 11f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             maxLines = 1
         }
 
+        val collapseBtn = TextView(appCtx).apply {
+            text = "–"
+            textSize = 13f
+            setTextColor(Color.parseColor("#94A3B8"))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(6.dp(), 0, 2.dp(), 0)
+        }
+
+        headerRow.addView(dot)
+        headerRow.addView(stageTitle)
+        headerRow.addView(collapseBtn)
+
+        // Expandable Progress Panel (Block Counter + Live Bar)
+        val progPanel = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 6.dp(), 0, 6.dp())
+        }
+
+        val blocksTxt = TextView(appCtx).apply {
+            text = "Tap Start to play"
+            textSize = 11f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            maxLines = 1
+        }
+
+        val bar = ProgressBar(appCtx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressDrawable = ContextCompat.getDrawable(appCtx, R.drawable.progress_gradient)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                6.dp()
+            ).apply {
+                topMargin = 5.dp()
+            }
+        }
+
+        progPanel.addView(blocksTxt)
+        progPanel.addView(bar)
+
+        // Action Start / Stop Button
+        val toggleBtn = TextView(appCtx).apply {
+            text = if (BotLogBus.running.value) "STOP" else "START"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(12.dp(), 7.dp(), 12.dp(), 7.dp())
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(if (BotLogBus.running.value) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
+                cornerRadius = 12.dp().toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = 2.dp()
+            }
+        }
+
+        container.addView(headerRow)
+        container.addView(progPanel)
         container.addView(toggleBtn)
-        container.addView(miniStatus)
 
         val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -99,63 +172,76 @@ object FloatingControlOverlay {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20.dp()
-            y = 180.dp()
+            x = 18.dp()
+            y = 160.dp()
         }
 
-        // Smooth drag + click detection on the floating pill
+        // Smooth drag anywhere on the card
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
 
-        val touchListener = View.OnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = params.x
-                    initY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    moved = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 6 || abs(dy) > 6) moved = true
-                    params.x = initX + dx
-                    params.y = initY + dy
-                    try {
-                        windowManager.updateViewLayout(container, params)
-                    } catch (_: Exception) {}
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        onFloatingButtonClicked(appCtx)
+        fun makeDragListener(onTap: (() -> Unit)?): View.OnTouchListener {
+            return View.OnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initX = params.x
+                        initY = params.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        moved = false
+                        true
                     }
-                    true
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - touchX).toInt()
+                        val dy = (event.rawY - touchY).toInt()
+                        if (abs(dx) > 6 || abs(dy) > 6) moved = true
+                        params.x = initX + dx
+                        params.y = initY + dy
+                        try {
+                            windowManager.updateViewLayout(container, params)
+                        } catch (_: Exception) {}
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) {
+                            onTap?.invoke()
+                        }
+                        true
+                    }
+                    else -> false
                 }
-                else -> false
             }
         }
 
-        container.setOnTouchListener(touchListener)
-        toggleBtn.setOnTouchListener(touchListener)
+        container.setOnTouchListener(makeDragListener(null))
+        headerRow.setOnTouchListener(makeDragListener(null))
+        progPanel.setOnTouchListener(makeDragListener(null))
+        toggleBtn.setOnTouchListener(makeDragListener { onFloatingStartStopClicked(appCtx) })
+        collapseBtn.setOnTouchListener(makeDragListener {
+            isCollapsed = !isCollapsed
+            progPanel.visibility = if (isCollapsed) View.GONE else View.VISIBLE
+            collapseBtn.text = if (isCollapsed) "+" else "–"
+        })
 
         try {
             windowManager.addView(container, params)
             rootView = container
+            dotView = dot
+            tvStageTitle = stageTitle
+            btnCollapse = collapseBtn
+            progressPanel = progPanel
+            tvBlocks = blocksTxt
+            miniProgress = bar
             btnToggle = toggleBtn
-            tvMiniStatus = miniStatus
+            isCollapsed = false
             startObserving()
-        } catch (e: Exception) {
-            BotLogBus.log("Overlay error: ${e.message}")
-        }
+        } catch (_: Exception) {}
     }
 
-    private fun onFloatingButtonClicked(appCtx: Context) {
+    private fun onFloatingStartStopClicked(appCtx: Context) {
         if (BotLogBus.running.value) {
             val stopIntent = Intent(appCtx, BotForegroundService::class.java).apply {
                 action = BotForegroundService.ACTION_STOP
@@ -185,23 +271,41 @@ object FloatingControlOverlay {
                     val b = btnToggle ?: return@collectLatest
                     b.text = if (isRunning) "STOP" else "START"
                     val bg = b.background as? GradientDrawable
-                    bg?.setColor(if (isRunning) Color.parseColor("#EF4444") else Color.parseColor("#22C55E"))
+                    bg?.setColor(if (isRunning) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
                 }
             }
             launch {
-                BotLogBus.status.collectLatest { st ->
-                    val tv = tvMiniStatus ?: return@collectLatest
-                    val compact = when {
-                        st.contains("225/225") -> "225/225"
-                        st.contains("Holding") -> "HOLD 45s"
-                        st.contains("Solving") || st.contains("Pass 1") -> "SOLVING"
-                        st.contains("Stage 1") -> "STAGE 1"
-                        st.contains("Armed") || st.contains("Waiting") -> "WAITING"
-                        st.contains("Syncing") -> "NTP..."
-                        st.contains("IDLE") || st.contains("Stopped") -> "IDLE"
-                        else -> st.take(10)
+                BotLogBus.progress.collectLatest { p ->
+                    val title = tvStageTitle ?: return@collectLatest
+                    val blocks = tvBlocks ?: return@collectLatest
+                    val bar = miniProgress ?: return@collectLatest
+                    val dot = dotView?.background as? GradientDrawable
+
+                    title.text = when (p.stageBadge) {
+                        "STAGE 1" -> "Stage 1"
+                        "STAGE 2" -> "Stage 2"
+                        "FINISHING" -> "Finishing"
+                        "COMPLETE" -> "Complete ✓"
+                        "WAITING" -> "Waiting..."
+                        else -> "Ready"
                     }
-                    tv.text = compact
+
+                    blocks.text = if (p.totalBlocks > 0) {
+                        "${p.clearedBlocks} / ${p.totalBlocks} blocks (${p.percent}%)"
+                    } else {
+                        p.headline
+                    }
+
+                    bar.progress = p.percent
+
+                    val dotColor = when (p.stageBadge) {
+                        "COMPLETE" -> "#10B981"
+                        "STAGE 1", "STAGE 2" -> "#6366F1"
+                        "FINISHING" -> "#F59E0B"
+                        "WAITING" -> "#38BDF8"
+                        else -> "#64748B"
+                    }
+                    dot?.setColor(Color.parseColor(dotColor))
                 }
             }
         }
@@ -217,7 +321,12 @@ object FloatingControlOverlay {
             } catch (_: Exception) {}
         }
         rootView = null
+        dotView = null
+        tvStageTitle = null
+        btnCollapse = null
+        progressPanel = null
+        tvBlocks = null
+        miniProgress = null
         btnToggle = null
-        tvMiniStatus = null
     }
 }

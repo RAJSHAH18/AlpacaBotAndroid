@@ -10,7 +10,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.nio.ByteBuffer
-import java.util.Locale
 import kotlin.math.abs
 
 object NtpClock {
@@ -41,10 +40,10 @@ object NtpClock {
         return try {
             val addr = InetAddress.getByName(host)
             val req = ByteArray(48)
-            req[0] = 0x1B // LI=0, VN=3, Mode=3 (client)
+            req[0] = 0x1B
 
             DatagramSocket().use { sock ->
-                sock.soTimeout = 1500
+                sock.soTimeout = 1000
                 val t0Ns = SystemClock.elapsedRealtimeNanos()
                 val t0WallMs = System.currentTimeMillis().toDouble()
                 sock.send(DatagramPacket(req, req.size, addr, 123))
@@ -71,8 +70,7 @@ object NtpClock {
         val samples = coroutineScope {
             NTP_HOSTS.map { host ->
                 async {
-                    val best = (0 until 2).mapNotNull { queryHostOnce(host) }.minByOrNull { it.first }
-                    best
+                    (0 until 2).mapNotNull { queryHostOnce(host) }.minByOrNull { it.first }
                 }
             }.awaitAll().filterNotNull()
         }
@@ -84,19 +82,11 @@ object NtpClock {
             monoBaseNs = nowNs
             utcBaseMs = nowWall + best.second
             isSynced = true
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "True UTC Synced (%s, best RTT=%.0fms) | Drift Removed: %+.3fs",
-                    best.third, best.first, best.second / 1000.0
-                )
-            )
             true
         } else {
             monoBaseNs = SystemClock.elapsedRealtimeNanos()
             utcBaseMs = System.currentTimeMillis().toDouble()
             isSynced = false
-            BotLogBus.log("NTP sync failed — falling back to phone UTC clock")
             false
         }
     }

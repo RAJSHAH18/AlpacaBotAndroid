@@ -9,12 +9,9 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -32,15 +29,23 @@ class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private lateinit var tvStatus: TextView
-    private lateinit var rgMode: RadioGroup
-    private lateinit var rbSolo: RadioButton
-    private lateinit var rbTrio: RadioButton
-    private lateinit var etTargetSec: EditText
-    private lateinit var etThreads: EditText
-    private lateinit var etWsUrl: EditText
-    private lateinit var cbFreshWs: CheckBox
+    private lateinit var btnBattery: TextView
+    private lateinit var tvStageBadge: TextView
+    private lateinit var tvPercent: TextView
+    private lateinit var tvBlockCounter: TextView
+    private lateinit var tvStatusDetail: TextView
+    private lateinit var pbMatch: ProgressBar
+    private lateinit var tvSessionWins: TextView
 
+    private lateinit var btnStartStop: TextView
+    private lateinit var btnFloat: TextView
+
+    private lateinit var tabSolo: TextView
+    private lateinit var tabTrio: TextView
+
+    private lateinit var rowAccountsHeader: LinearLayout
+    private lateinit var tvAccountToggle: TextView
+    private lateinit var llAccountFields: LinearLayout
     private lateinit var etLeaderUid: EditText
     private lateinit var etLeaderSecret: EditText
     private lateinit var llSupporters: LinearLayout
@@ -49,26 +54,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
-    private lateinit var btnStartStop: Button
-    private lateinit var btnFloat: Button
-    private lateinit var btnBattery: Button
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
     private lateinit var tvLog: TextView
+
+    private var isTrioSelected: Boolean = false
+    private var accountsExpanded: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        tvStatus = findViewById(R.id.tvStatus)
-        rgMode = findViewById(R.id.rgMode)
-        rbSolo = findViewById(R.id.rbSolo)
-        rbTrio = findViewById(R.id.rbTrio)
-        etTargetSec = findViewById(R.id.etTargetSec)
-        etThreads = findViewById(R.id.etThreads)
-        etWsUrl = findViewById(R.id.etWsUrl)
-        cbFreshWs = findViewById(R.id.cbFreshWs)
+        btnBattery = findViewById(R.id.btnBattery)
+        tvStageBadge = findViewById(R.id.tvStageBadge)
+        tvPercent = findViewById(R.id.tvPercent)
+        tvBlockCounter = findViewById(R.id.tvBlockCounter)
+        tvStatusDetail = findViewById(R.id.tvStatusDetail)
+        pbMatch = findViewById(R.id.pbMatch)
+        tvSessionWins = findViewById(R.id.tvSessionWins)
 
+        btnStartStop = findViewById(R.id.btnStartStop)
+        btnFloat = findViewById(R.id.btnFloat)
+
+        tabSolo = findViewById(R.id.tabSolo)
+        tabTrio = findViewById(R.id.tabTrio)
+
+        rowAccountsHeader = findViewById(R.id.rowAccountsHeader)
+        tvAccountToggle = findViewById(R.id.tvAccountToggle)
+        llAccountFields = findViewById(R.id.llAccountFields)
         etLeaderUid = findViewById(R.id.etLeaderUid)
         etLeaderSecret = findViewById(R.id.etLeaderSecret)
         llSupporters = findViewById(R.id.llSupporters)
@@ -77,18 +90,20 @@ class MainActivity : AppCompatActivity() {
         etSup2Uid = findViewById(R.id.etSup2Uid)
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
-        btnStartStop = findViewById(R.id.btnStartStop)
-        btnFloat = findViewById(R.id.btnFloat)
-        btnBattery = findViewById(R.id.btnBattery)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
         tvLog = findViewById(R.id.tvLog)
 
         loadConfigIntoUi()
         requestNotifPermissionIfNeeded()
+        refreshBatteryChip()
 
-        rgMode.setOnCheckedChangeListener { _, checkedId ->
-            llSupporters.visibility = if (checkedId == R.id.rbTrio) View.VISIBLE else View.GONE
+        tabSolo.setOnClickListener { applyModeSelection(false) }
+        tabTrio.setOnClickListener { applyModeSelection(true) }
+
+        rowAccountsHeader.setOnClickListener {
+            accountsExpanded = !accountsExpanded
+            updateAccountsVisibility()
         }
 
         btnStartStop.setOnClickListener {
@@ -97,6 +112,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 val cfg = readConfigFromUi() ?: return@setOnClickListener
                 cfg.save(this)
+                accountsExpanded = false
+                updateAccountsVisibility()
                 startServiceCommand()
             }
         }
@@ -108,15 +125,31 @@ class MainActivity : AppCompatActivity() {
         observeEngineState()
     }
 
+    private fun applyModeSelection(trio: Boolean) {
+        isTrioSelected = trio
+        if (trio) {
+            tabTrio.setBackgroundResource(R.drawable.bg_segment_active)
+            tabTrio.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            tabSolo.background = null
+            tabSolo.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            llSupporters.visibility = View.VISIBLE
+        } else {
+            tabSolo.setBackgroundResource(R.drawable.bg_segment_active)
+            tabSolo.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            tabTrio.background = null
+            tabTrio.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            llSupporters.visibility = View.GONE
+        }
+    }
+
+    private fun updateAccountsVisibility() {
+        llAccountFields.visibility = if (accountsExpanded) View.VISIBLE else View.GONE
+        tvAccountToggle.text = if (accountsExpanded) "Hide ▲" else "Edit ▼"
+    }
+
     private fun loadConfigIntoUi() {
         val cfg = BotConfig.load(this)
-        if (cfg.isTrioMode) rbTrio.isChecked = true else rbSolo.isChecked = true
-        llSupporters.visibility = if (cfg.isTrioMode) View.VISIBLE else View.GONE
-
-        etTargetSec.setText(cfg.targetSec.toString())
-        etThreads.setText(cfg.maxThreads.toString())
-        etWsUrl.setText(cfg.wsUrl)
-        cbFreshWs.isChecked = cfg.verifyEvent4FreshWs
+        applyModeSelection(cfg.isTrioMode)
 
         if (cfg.leaderUid > 0L) etLeaderUid.setText(cfg.leaderUid.toString())
         etLeaderSecret.setText(cfg.leaderSecret)
@@ -124,36 +157,28 @@ class MainActivity : AppCompatActivity() {
         etSup1Secret.setText(cfg.sup1Secret)
         if (cfg.sup2Uid > 0L) etSup2Uid.setText(cfg.sup2Uid.toString())
         etSup2Secret.setText(cfg.sup2Secret)
+
+        accountsExpanded = (cfg.leaderUid <= 0L || cfg.leaderSecret.isBlank())
+        updateAccountsVisibility()
     }
 
     private fun readConfigFromUi(): BotConfig? {
         val leaderUid = etLeaderUid.text.toString().trim().toLongOrNull()
         val leaderSecret = etLeaderSecret.text.toString().trim()
         if (leaderUid == null || leaderUid <= 0L || leaderSecret.isEmpty()) {
-            Toast.makeText(this, "Enter valid Leader UID and Secret", Toast.LENGTH_SHORT).show()
+            accountsExpanded = true
+            updateAccountsVisibility()
+            Toast.makeText(this, "Enter your Leader UID and Secret first", Toast.LENGTH_SHORT).show()
             return null
         }
 
-        val targetSec = etTargetSec.text.toString().trim().toDoubleOrNull()
-        if (targetSec == null || targetSec < 5.0 || targetSec > 600.0) {
-            Toast.makeText(this, "Enter valid Target Seconds (e.g. 45.22)", Toast.LENGTH_SHORT).show()
-            return null
-        }
-
-        val wsUrl = etWsUrl.text.toString().trim().ifEmpty { "ws://35.154.196.40:14501/ws" }
-        val threads = etThreads.text.toString().trim().toIntOrNull() ?: 0
-        val isTrio = rbTrio.isChecked
         val sup1Uid = etSup1Uid.text.toString().trim().toLongOrNull() ?: 0L
         val sup1Secret = etSup1Secret.text.toString().trim()
         val sup2Uid = etSup2Uid.text.toString().trim().toLongOrNull() ?: 0L
         val sup2Secret = etSup2Secret.text.toString().trim()
 
         return BotConfig(
-            wsUrl = wsUrl,
-            isTrioMode = isTrio,
-            targetSec = targetSec,
-            maxThreads = threads,
-            verifyEvent4FreshWs = cbFreshWs.isChecked,
+            isTrioMode = isTrioSelected,
             leaderUid = leaderUid,
             leaderSecret = leaderSecret,
             sup1Uid = sup1Uid,
@@ -181,17 +206,33 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             BotLogBus.running.collectLatest { isRunning ->
                 if (isRunning) {
-                    btnStartStop.text = "STOP ENGINE"
-                    btnStartStop.backgroundTintList = ContextCompat.getColorStateList(this@MainActivity, R.color.accent_red)
+                    btnStartStop.text = "STOP"
+                    btnStartStop.setBackgroundResource(R.drawable.bg_btn_stop)
                 } else {
-                    btnStartStop.text = "START ENGINE"
-                    btnStartStop.backgroundTintList = ContextCompat.getColorStateList(this@MainActivity, R.color.accent_green)
+                    btnStartStop.text = "START"
+                    btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
                 }
             }
         }
         uiScope.launch {
-            BotLogBus.status.collectLatest { st ->
-                tvStatus.text = "Status: $st"
+            BotLogBus.progress.collectLatest { p ->
+                tvStageBadge.text = p.stageBadge
+                tvPercent.text = "${p.percent}%"
+                tvBlockCounter.text = if (p.totalBlocks > 0) {
+                    "${p.clearedBlocks} / ${p.totalBlocks} Blocks"
+                } else {
+                    p.headline
+                }
+                tvStatusDetail.text = p.detail
+                pbMatch.progress = p.percent
+                tvSessionWins.text = "${p.sessionWins} Completed"
+
+                val chipBg = when (p.stageBadge) {
+                    "COMPLETE" -> R.drawable.bg_chip_emerald
+                    "FINISHING" -> R.drawable.bg_chip_amber
+                    else -> R.drawable.bg_chip_indigo
+                }
+                tvStageBadge.setBackgroundResource(chipBg)
             }
         }
         uiScope.launch {
@@ -212,6 +253,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshBatteryChip() {
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                btnBattery.text = "Battery OK ✓"
+                btnBattery.setBackgroundResource(R.drawable.bg_chip_emerald)
+                btnBattery.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            } else {
+                btnBattery.text = "Fix Battery"
+                btnBattery.setBackgroundResource(R.drawable.bg_chip_amber)
+                btnBattery.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun openBatteryUnrestrictedSettings() {
         try {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -228,17 +284,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-
     private fun toggleFloatingButton() {
         val cfg = readConfigFromUi()
         if (cfg != null) cfg.save(this)
         if (FloatingControlOverlay.isShowing) {
             FloatingControlOverlay.hide()
-            btnFloat.text = "FLOAT BTN"
+            btnFloat.text = "Floating: OFF"
             return
         }
         if (!FloatingControlOverlay.canDraw(this)) {
-            Toast.makeText(this, "Enable 'Display over other apps' for Alpaca Bot", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Allow 'Display over other apps' for Alpaca Pro", Toast.LENGTH_LONG).show()
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
@@ -247,12 +302,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         FloatingControlOverlay.show(this)
-        btnFloat.text = "HIDE FLOAT"
+        btnFloat.text = "Floating: ON"
     }
 
     override fun onResume() {
         super.onResume()
-        btnFloat.text = if (FloatingControlOverlay.isShowing) "HIDE FLOAT" else "FLOAT BTN"
+        refreshBatteryChip()
+        btnFloat.text = if (FloatingControlOverlay.isShowing) "Floating: ON" else "Floating: OFF"
     }
 
     override fun onDestroy() {

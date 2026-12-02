@@ -1,4 +1,4 @@
-name: Build AlpacaBot Android APK
+name: Build Alpaca Pro Android APK
 
 on:
   push:
@@ -34,11 +34,11 @@ jobs:
         run: gradle assembleDebug --stacktrace
 
       - name: Rename APK for direct download
-        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaBot-v1.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaPro-v2.0.apk
 
       - name: Upload Direct-Download APK
         uses: actions/upload-artifact@v7
         with:
-          path: AlpacaBot-v1.0.apk
+          path: AlpacaPro-v2.0.apk
           archive: false
           if-no-files-found: error

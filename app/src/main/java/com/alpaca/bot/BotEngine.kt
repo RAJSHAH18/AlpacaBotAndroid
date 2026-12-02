@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Socket
+import java.util.BitSet
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -47,7 +48,7 @@ private sealed class ActionCmd {
 private data class SupParticipantSpec(
     val preSeq: MutableList<ActionCmd.Touch>,
     val barrierCmds: List<ActionCmd>,
-    val canPushEarly: Boolean,
+    var canPushEarly: Boolean,
     val waitForOwner: String?
 )
 
@@ -82,11 +83,11 @@ private data class BuiltSegments(
     val heldSeq: List<ActionCmd>?
 )
 
-private data class QuadState(
-    val first: Long,
-    val second: Long,
-    val third: List<Int>,
-    val fourth: Int
+private data class SupBitState(
+    val rem: BitSet,
+    val vis: BitSet,
+    val tray: List<Int>,
+    val banked: Int
 )
 
 private data class Hunt1Result(
@@ -94,8 +95,8 @@ private data class Hunt1Result(
     val uid: Long,
     val bid: String,
     val prep: List<ActionCmd.Touch>,
-    val updS1: QuadState?,
-    val updS2: QuadState?
+    val updS1: SupBitState?,
+    val updS2: SupBitState?
 )
 
 private data class Hunt2Result(
@@ -107,8 +108,15 @@ private data class Hunt2Result(
     val uidB: Long,
     val bidB: String,
     val prepB: List<ActionCmd.Touch>,
-    val updS1: QuadState?,
-    val updS2: QuadState?
+    val updS1: SupBitState?,
+    val updS2: SupBitState?
+)
+
+private data class LeaderHtConvertResult(
+    val moves: MutableList<TaggedMove>,
+    val sup1: SupBitState?,
+    val sup2: SupBitState?,
+    val lastHtLockLen: Int
 )
 
 class WsSession(
@@ -118,7 +126,7 @@ class WsSession(
 ) {
     private val pidGen = AtomicInteger((System.currentTimeMillis() % 8_000_000L).toInt().coerceAtLeast(1))
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
-    val lateAckPids = ConcurrentHashMap.newKeySet<Int>()
+    val lateAckPids: MutableSet<Int> = ConcurrentHashMap.newKeySet<Int>()
     val events = Channel<JSONObject>(Channel.UNLIMITED)
     val event4Channel = Channel<JSONObject>(Channel.UNLIMITED)
 
@@ -203,6 +211,22 @@ class WsSession(
         return pid to root.toString()
     }
 
+    fun registerPendingOnly(pid: Int): CompletableDeferred<JSONObject> {
+        val def = CompletableDeferred<JSONObject>()
+        pending[pid] = def
+        return def
+    }
+
+    fun cancelPending(pid: Int) {
+        pending.remove(pid)
+    }
+
+    fun sendRawJsonNow(json: String): Boolean {
+        val sock = ws ?: return false
+        if (!isConnected) return false
+        return sock.send(json)
+    }
+
     suspend fun sendHeartbeat(timeoutMs: Long = 3500L): JSONObject? {
         val p = JSONObject()
             .put("secret", cred.secret)
@@ -236,25 +260,20 @@ class WsSession(
         }
     }
 
-    fun sendPrebuiltWithTracker(pid: Int, json: String): CompletableDeferred<JSONObject>? {
-        val sock = ws ?: return null
-        if (!isConnected) return null
-        val def = CompletableDeferred<JSONObject>()
-        pending[pid] = def
-        if (!sock.send(json)) {
-            pending.remove(pid)
-            return null
-        }
-        return def
-    }
-
-    suspend fun measureWarmRttMs(fallbackMs: Double = 28.0): Double {
-        sendHeartbeat(1200L)
+    suspend fun measureWarmRttMs(prevRttMs: Double = 28.0): Double {
+        // Discard cold 1st wake-up spike and clamp outliers just like new.py / three2.py
+        sendHeartbeat(900L)
         val t0 = NtpClock.trueUtcMs()
-        val r2 = sendHeartbeat(1200L)
+        val r2 = sendHeartbeat(600L)
         val t1 = NtpClock.trueUtcMs()
-        if (r2 == null) return fallbackMs
-        return (t1 - t0).coerceIn(4.0, 260.0)
+        if (r2 == null) return prevRttMs
+        val rtt2 = t1 - t0
+        val maxSane = maxOf(80.0, minOf(150.0, prevRttMs * 2.0))
+        return if (rtt2 in 4.0..maxSane) {
+            prevRttMs * 0.5 + rtt2 * 0.5
+        } else {
+            prevRttMs
+        }
     }
 
     fun drainEvents() {
@@ -271,6 +290,13 @@ class WsSession(
 }
 
 class BotEngine(private val cfg: BotConfig) {
+
+    companion object {
+        // Persists Event 4 auto-calibration across auto-stopped matches in the same app session
+        @Volatile var sessionSoloCalMs: Double = 0.0
+        @Volatile var sessionTrioCalMs: Double = 0.0
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .socketFactory(TcpNoDelaySocketFactory())
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -280,13 +306,12 @@ class BotEngine(private val cfg: BotConfig) {
         .build()
 
     private val running = AtomicBoolean(false)
+    private val autoStopTriggered = AtomicBoolean(false)
     private var rootJob: Job? = null
     private val activeSessions = CopyOnWriteArrayList<WsSession>()
-
-    @Volatile private var soloCalMs: Double = 0.0
-    @Volatile private var trioCalMs: Double = 0.0
-    private val fullClears = AtomicInteger(0)
-    private val totalMatches = AtomicInteger(0)
+    private var statusCallback: ((String, Int, Int) -> Unit)? = null
+    private var autoStopCallback: ((String) -> Unit)? = null
+    @Volatile private var lastNotifPushMs: Long = 0L
 
     private class MatchContext(
         val rid: Long,
@@ -297,7 +322,7 @@ class BotEngine(private val cfg: BotConfig) {
         @Volatile var serverAheadMs: Double = 0.0
         @Volatile var gamerCount: Int = 1
         @Volatile var roomMode: String = "SOLO"
-        @Volatile var rttSec: Double = 0.04
+        @Volatile var rttSec: Double = 0.028
         @Volatile var propFired: Boolean = false
         @Volatile var heldSeq: List<ActionCmd>? = null
         @Volatile var heldFired: Boolean = false
@@ -307,6 +332,11 @@ class BotEngine(private val cfg: BotConfig) {
         @Volatile var leaderDone: Boolean = false
         @Volatile var prefixDone: Boolean = false
         @Volatile var supWaitForPrefix: Boolean = false
+
+        @Volatile var uiStageBadge: String = "STAGE 1"
+        @Volatile var uiStageTitle: String = "Stage 1"
+        @Volatile var uiCleared: Int = 0
+        @Volatile var uiTotal: Int = 0
 
         val planReadyEvent = CompletableDeferred<Boolean>()
         val prefixDoneEvent = CompletableDeferred<Boolean>()
@@ -348,7 +378,7 @@ class BotEngine(private val cfg: BotConfig) {
     }
 
     private fun getCalMs(m: MatchContext): Double {
-        return if (m.roomMode == "SOLO") soloCalMs else trioCalMs
+        return if (m.roomMode == "SOLO") sessionSoloCalMs else sessionTrioCalMs
     }
 
     private fun computeHammerSendMs(m: MatchContext, rttSec: Double): Double? {
@@ -362,8 +392,11 @@ class BotEngine(private val cfg: BotConfig) {
     private fun extractMsgDict(data: JSONObject): JSONObject {
         val raw = data.opt("message")
         if (raw is JSONObject) return raw
-        if (raw is String && raw.trim().startsWith("{")) {
-            return try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        if (raw is String) {
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty() && trimmed[0] == '\u007B') {
+                return try { JSONObject(trimmed) } catch (_: Exception) { JSONObject() }
+            }
         }
         return JSONObject()
     }
@@ -374,22 +407,43 @@ class BotEngine(private val cfg: BotConfig) {
         return msg.optLong("rid", 0L)
     }
 
-    fun start(scope: CoroutineScope, onStatusUpdate: (String) -> Unit) {
+    private fun pushNotificationUpdate(text: String, cleared: Int = 0, total: Int = 0, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (force || now - lastNotifPushMs >= 450L) {
+            lastNotifPushMs = now
+            statusCallback?.invoke(text, cleared, total)
+        }
+    }
+
+    fun start(
+        scope: CoroutineScope,
+        onStatusUpdate: (String, Int, Int) -> Unit,
+        onMatchAutoStop: (String) -> Unit
+    ) {
         if (!running.compareAndSet(false, true)) return
+        autoStopTriggered.set(false)
+        statusCallback = onStatusUpdate
+        autoStopCallback = onMatchAutoStop
         BotLogBus.setRunning(true)
 
         rootJob = scope.launch(Dispatchers.IO) {
             try {
-                BotLogBus.log(
-                    "Starting Alpaca Engine (${if (cfg.isTrioMode) "TRIO 3P" else "SOLO"} | Target=${String.format(Locale.US, "%.2fs", cfg.targetSec)} | Threads=${NativeSolver.recommendedThreads(cfg.maxThreads)})"
+                val modeName = if (cfg.isTrioMode) "Trio Co-op" else "Solo"
+                BotLogBus.updateProgress(
+                    stageBadge = "WAITING",
+                    headline = "Connecting...",
+                    detail = "Syncing clock and preparing $modeName mode",
+                    clearedBlocks = 0,
+                    totalBlocks = 0,
+                    percent = 0,
+                    isCompleted = false
                 )
-                onStatusUpdate("Syncing True-UTC NTP...")
+                pushNotificationUpdate("Connecting ($modeName)...", 0, 0, force = true)
                 NtpClock.sync()
 
                 val leaderCred = AccountCred("LEADER", cfg.leaderUid, cfg.leaderSecret)
                 if (!cfg.isTrioMode) {
-                    onStatusUpdate("Solo Armed | Waiting for match...")
-                    runAccountLoop(leaderCred, isLeader = true, onStatusUpdate = onStatusUpdate)
+                    runAccountLoop(leaderCred, isLeader = true)
                 } else {
                     val creds = mutableListOf(leaderCred)
                     if (cfg.sup1Uid > 0L && cfg.sup1Secret.isNotBlank()) {
@@ -398,35 +452,69 @@ class BotEngine(private val cfg: BotConfig) {
                     if (cfg.sup2Uid > 0L && cfg.sup2Secret.isNotBlank()) {
                         creds.add(AccountCred("SUPPORTER2", cfg.sup2Uid, cfg.sup2Secret))
                     }
-                    onStatusUpdate("Trio Armed (${creds.size} accts) | Waiting...")
                     coroutineScope {
                         creds.forEach { acc ->
                             launch {
-                                runAccountLoop(acc, isLeader = (acc.role == "LEADER"), onStatusUpdate = onStatusUpdate)
+                                runAccountLoop(acc, isLeader = (acc.role == "LEADER"))
                             }
                         }
                     }
                 }
             } catch (_: CancellationException) {
-                BotLogBus.log("Engine stopped by user.")
-            } catch (e: Exception) {
-                BotLogBus.log("Engine error: ${e.message}")
+                if (!autoStopTriggered.get()) {
+                    BotLogBus.log("Stopped by user")
+                }
+            } catch (_: Exception) {
+                if (!autoStopTriggered.get()) {
+                    BotLogBus.log("Connection interrupted")
+                }
             } finally {
                 stopAllSessions()
                 running.set(false)
                 BotLogBus.setRunning(false)
-                BotLogBus.setStatus("IDLE")
-                onStatusUpdate("Stopped")
+                if (!autoStopTriggered.get()) {
+                    BotLogBus.setStatus("Ready")
+                    BotLogBus.updateProgress(
+                        stageBadge = "READY",
+                        headline = "Ready to Play",
+                        detail = "Tap Start to connect and wait for your match",
+                        clearedBlocks = 0,
+                        totalBlocks = 0,
+                        percent = 0,
+                        isCompleted = false
+                    )
+                    pushNotificationUpdate("Stopped", 0, 0, force = true)
+                }
             }
         }
     }
 
-    fun stop() {
+    fun stop(preserveCompletedState: Boolean = false) {
+        if (preserveCompletedState) autoStopTriggered.set(true)
         running.set(false)
         rootJob?.cancel()
         stopAllSessions()
         BotLogBus.setRunning(false)
-        BotLogBus.setStatus("IDLE")
+        if (!preserveCompletedState) {
+            BotLogBus.setStatus("Ready")
+            BotLogBus.updateProgress(
+                stageBadge = "READY",
+                headline = "Ready to Play",
+                detail = "Tap Start to connect and wait for your match",
+                clearedBlocks = 0,
+                totalBlocks = 0,
+                percent = 0,
+                isCompleted = false
+            )
+        }
+    }
+
+    private fun triggerAutoStopAfterCompletion(summaryText: String) {
+        if (!autoStopTriggered.compareAndSet(false, true)) return
+        running.set(false)
+        BotLogBus.setRunning(false)
+        BotLogBus.setStatus("Match Complete ✓")
+        autoStopCallback?.invoke(summaryText)
     }
 
     private fun stopAllSessions() {
@@ -435,24 +523,32 @@ class BotEngine(private val cfg: BotConfig) {
         matchMap.clear()
     }
 
-    private suspend fun runAccountLoop(
-        cred: AccountCred,
-        isLeader: Boolean,
-        onStatusUpdate: (String) -> Unit
-    ) {
+    private suspend fun runAccountLoop(cred: AccountCred, isLeader: Boolean) {
         val sess = WsSession(cred, cfg.wsUrl, httpClient)
         activeSessions.add(sess)
+        var connectedOnce = false
 
         while (running.get()) {
             val ok = sess.connect()
             if (!ok) {
-                BotLogBus.log("[${cred.role}] Connect failed, retrying in 0.5s...")
                 delay(500L)
                 continue
             }
-            BotLogBus.log(
-                "[${cred.role} | UID ${cred.uid}] Connected (${if (cfg.verifyEvent4FreshWs) "Fresh-WS ON" else "WePlay UI Safe Mode"}). Waiting..."
-            )
+            if (isLeader && !connectedOnce) {
+                connectedOnce = true
+                val modeName = if (cfg.isTrioMode) "Trio Co-op" else "Solo"
+                BotLogBus.log("Connected ($modeName) — waiting for match")
+                BotLogBus.updateProgress(
+                    stageBadge = "WAITING",
+                    headline = "Waiting for Match",
+                    detail = "Start Crazy Alpaca in WePlay to begin automatically",
+                    clearedBlocks = 0,
+                    totalBlocks = 0,
+                    percent = 0,
+                    isCompleted = false
+                )
+                pushNotificationUpdate("Waiting for match ($modeName)...", 0, 0, force = true)
+            }
 
             val hbJob = CoroutineScope(Dispatchers.IO).launch {
                 while (running.get() && sess.isConnected) {
@@ -465,6 +561,7 @@ class BotEngine(private val cfg: BotConfig) {
             }
 
             try {
+                // Exact mid-game reconnect resume from new.py / three2.py
                 val activeRid = sess.rid
                 if (activeRid > 0L) {
                     val mCtx = matchMap[activeRid]
@@ -473,7 +570,7 @@ class BotEngine(private val cfg: BotConfig) {
                         delay(200L)
                         if (isLeader) {
                             if (mCtx.soloS1Rem.isNotEmpty()) {
-                                val out = fireBurstAndTrack(sess, mCtx.soloS1Rem, mCtx, isPreset = true)
+                                val out = fireBurstAndTrack(sess, mCtx.soloS1Rem, mCtx, isPreset = true, trackProgress = true)
                                 if (out is BurstOutcome.Dropped) {
                                     mCtx.soloS1Rem = out.remaining
                                     throw IOException("Drop resuming S1")
@@ -482,18 +579,18 @@ class BotEngine(private val cfg: BotConfig) {
                             }
                             if (mCtx.soloS2Started) {
                                 if (mCtx.soloS2Rem.isNotEmpty()) {
-                                    val out = fireBurstAndTrack(sess, mCtx.soloS2Rem, mCtx, isPreset = false)
+                                    val out = fireBurstAndTrack(sess, mCtx.soloS2Rem, mCtx, isPreset = false, trackProgress = true)
                                     if (out is BurstOutcome.Dropped) {
                                         mCtx.soloS2Rem = out.remaining
                                         throw IOException("Drop resuming S2")
                                     }
                                     mCtx.soloS2Rem = emptyList()
-                                    handlePostStage2Hammer(sess, mCtx, onStatusUpdate)
+                                    handlePostStage2Hammer(sess, mCtx)
                                 } else if (!mCtx.propFired || (mCtx.heldSeq != null && !mCtx.heldFired)) {
-                                    handlePostStage2Hammer(sess, mCtx, onStatusUpdate)
+                                    handlePostStage2Hammer(sess, mCtx)
                                 }
                             } else if (mCtx.leaderBlocks != null && (!mCtx.leaderDone || (mCtx.heldSeq != null && !mCtx.heldFired))) {
-                                executeLeaderStage2Coordinated(sess, mCtx, onStatusUpdate)
+                                executeLeaderStage2Coordinated(sess, mCtx)
                             }
                         } else if (mCtx.planReady && (mCtx.sup2Blocks != null || mCtx.sup1Blocks != null)) {
                             executeSupporterActions(sess, cred.role, mCtx)
@@ -517,12 +614,12 @@ class BotEngine(private val cfg: BotConfig) {
                         stage2Fired = false
                         val mCtx = getMatch(ridVal)
                         if (mCtx.startMs == 0L) {
-                            if (isLeader) BotLogBus.log("RID Captured: $ridVal -> CMD_ENTER_GAME")
                             sess.sendEnterGame(ridVal, 1500L)
                             justEntered = true
                         }
                     }
 
+                    // STAGE 1 (Event 2)
                     if (ev == 2 && !stage1Fired) {
                         val blocksS1 = BoardGraph.extractBlocks(msg, cred.uid)
                         if (blocksS1.isEmpty()) continue
@@ -544,20 +641,25 @@ class BotEngine(private val cfg: BotConfig) {
                             mCtx.serverAheadMs = if (lagMs < -5.0) {
                                 minOf(650.0, (-lagMs).toDouble() + minOf(100.0, mCtx.rttSec * 500.0))
                             } else 0.0
-                            val tgt = NtpClock.computeTargetOffsetMs(mCtx.startMs, cfg.targetOffsetMs, getCalMs(mCtx))
-                            if (isLeader) {
-                                BotLogBus.log(
-                                    String.format(
-                                        Locale.US,
-                                        "[%s | %s] start_ms=%d (.%03d) | Lag=%+dms | Target=+%.3fs",
-                                        cred.role, mCtx.roomMode, mCtx.startMs, mCtx.startMs % 1000L, lagMs, tgt / 1000.0
-                                    )
-                                )
-                                onStatusUpdate("RID ${sess.rid} | Stage 1...")
-                            }
                         }
 
-                        if (justEntered) delay(120L)
+                        if (isLeader) {
+                            mCtx.uiStageBadge = "STAGE 1"
+                            mCtx.uiStageTitle = "Stage 1"
+                            mCtx.uiCleared = 0
+                            mCtx.uiTotal = blocksS1.size
+                            BotLogBus.log("Stage 1 Started (${blocksS1.size} blocks)")
+                            BotLogBus.updateProgress(
+                                stageBadge = "STAGE 1",
+                                headline = "Stage 1",
+                                detail = "Clearing ${blocksS1.size} blocks...",
+                                clearedBlocks = 0,
+                                totalBlocks = blocksS1.size
+                            )
+                            pushNotificationUpdate("Stage 1 • 0/${blocksS1.size} blocks", 0, blocksS1.size, force = true)
+                        }
+
+                        if (justEntered) delay(if (cfg.isTrioMode) 150L else 120L)
 
                         val s1Res = withContext(Dispatchers.Default) {
                             NativeSolver.solveMode0(
@@ -577,21 +679,31 @@ class BotEngine(private val cfg: BotConfig) {
                                 } else null
                             }
                             if (isLeader) {
-                                BotLogBus.log("[STAGE 1] ${s1Res.cleared}/${s1Res.total} in ${s1Res.elapsedMs}ms (${s1Res.hitbox}) -> ${seq1.size} moves")
                                 mCtx.soloS1Rem = seq1
                             }
-                            val out1 = fireBurstAndTrack(sess, seq1, mCtx, isPreset = true)
+                            val out1 = fireBurstAndTrack(sess, seq1, mCtx, isPreset = true, trackProgress = isLeader)
                             if (out1 is BurstOutcome.Dropped) {
                                 if (isLeader) mCtx.soloS1Rem = out1.remaining
                                 throw IOException("Socket drop in Stage 1")
                             }
                             if (isLeader) {
                                 mCtx.soloS1Rem = emptyList()
-                                BotLogBus.log("Stage 1 Cleared! Waiting for Stage 2...")
+                                mCtx.uiCleared = blocksS1.size
+                                BotLogBus.updateProgress(
+                                    stageBadge = "STAGE 1",
+                                    headline = "Stage 1 Complete",
+                                    detail = "Waiting for Stage 2 board...",
+                                    clearedBlocks = blocksS1.size,
+                                    totalBlocks = blocksS1.size,
+                                    percent = 100
+                                )
+                                BotLogBus.log("Stage 1 Complete ✓ (${blocksS1.size}/${blocksS1.size} blocks)")
+                                pushNotificationUpdate("Stage 1 Complete ✓ • Waiting for Stage 2...", blocksS1.size, blocksS1.size, force = true)
                             }
                         }
                     }
 
+                    // STAGE 2 (Event 14 or 15)
                     if ((ev == 14 || ev == 15) && !stage2Fired) {
                         val s2Blocks = BoardGraph.extractBlocks(msg, cred.uid)
                         if (s2Blocks.size < 30) continue
@@ -605,33 +717,27 @@ class BotEngine(private val cfg: BotConfig) {
                         val useTrioCoop = cfg.isTrioMode && mCtx.gamerCount >= 2
                         if (!useTrioCoop) {
                             if (isLeader) {
-                                runSoloStage2Exact(sess, s2Blocks, mCtx, onStatusUpdate)
+                                runSoloStage2Exact(sess, s2Blocks, mCtx)
                             }
                         } else {
                             when (cred.role) {
                                 "SUPPORTER1" -> {
                                     mCtx.sup1Blocks = s2Blocks
-                                    BotLogBus.log("[SUPPORTER1] Stage 2 collected (${s2Blocks.size} blocks). Standing by...")
                                     mCtx.planReadyEvent.await()
                                     if (mCtx.supActions.isNotEmpty()) {
                                         executeSupporterActions(sess, "SUPPORTER1", mCtx)
-                                    } else {
-                                        BotLogBus.log("[SUPPORTER1] Leader solved FULL BOARD solo — IDLE.")
                                     }
                                 }
                                 "SUPPORTER2" -> {
                                     mCtx.sup2Blocks = s2Blocks
-                                    BotLogBus.log("[SUPPORTER2] Stage 2 collected (${s2Blocks.size} blocks). Standing by...")
                                     mCtx.planReadyEvent.await()
                                     if (mCtx.supActions.isNotEmpty()) {
                                         executeSupporterActions(sess, "SUPPORTER2", mCtx)
-                                    } else {
-                                        BotLogBus.log("[SUPPORTER2] Leader solved FULL BOARD solo — IDLE.")
                                     }
                                 }
                                 else -> {
                                     mCtx.leaderBlocks = s2Blocks
-                                    runTrioLeaderStage2Exact(sess, s2Blocks, mCtx, onStatusUpdate)
+                                    runTrioLeaderStage2Exact(sess, s2Blocks, mCtx)
                                 }
                             }
                         }
@@ -642,27 +748,40 @@ class BotEngine(private val cfg: BotConfig) {
                 sess.close()
             }
             if (running.get()) {
-                BotLogBus.log("[${cred.role}] Reconnecting in 0.3s...")
                 delay(300L)
             }
         }
     }
 
+    // ==========================================================================
+    // 1. EXACT new_2.py SOLO STAGE 2 (3-Wave 18-Profile + 45.22s Hold/Dual-Fire)
+    // ==========================================================================
     private suspend fun runSoloStage2Exact(
         sess: WsSession,
         blocks: List<BlockInfo>,
-        mCtx: MatchContext,
-        onStatusUpdate: (String) -> Unit
+        mCtx: MatchContext
     ) {
-        totalMatches.incrementAndGet()
         mCtx.soloS2Started = true
+        mCtx.uiStageBadge = "STAGE 2"
+        mCtx.uiStageTitle = "Stage 2"
+        mCtx.uiCleared = 0
+        mCtx.uiTotal = blocks.size
+
         val elapsedMs = maxOf(0.0, NtpClock.trueUtcMs() - mCtx.startMs.toDouble())
         val wireEstMs = blocks.size * 66.0 + 4200.0
         val targetOff = NtpClock.computeTargetOffsetMs(mCtx.startMs, cfg.targetOffsetMs, getCalMs(mCtx))
         val availMs = (targetOff - elapsedMs - wireEstMs).toInt().coerceIn(6_500, 16_500)
 
-        BotLogBus.log("[SOLO] Stage 2 (${blocks.size} blocks) -> 3-Wave 18-Profile C++17 (budget ${String.format(Locale.US, "%.1fs", availMs / 1000.0)})...")
-        onStatusUpdate("RID ${sess.rid} | Solving ${blocks.size}...")
+        BotLogBus.log("Stage 2 Started — solving ${blocks.size} blocks...")
+        BotLogBus.updateProgress(
+            stageBadge = "STAGE 2",
+            headline = "Solving Board...",
+            detail = "Analyzing ${blocks.size} blocks...",
+            clearedBlocks = 0,
+            totalBlocks = blocks.size,
+            percent = 0
+        )
+        pushNotificationUpdate("Stage 2 • Solving ${blocks.size} blocks...", 0, blocks.size, force = true)
 
         val res = withContext(Dispatchers.Default) {
             NativeSolver.solveMode0(
@@ -676,7 +795,8 @@ class BotEngine(private val cfg: BotConfig) {
             )
         }
         if (res == null || res.moves.isEmpty()) {
-            BotLogBus.log("[SOLO] Empty solver result.")
+            BotLogBus.log("Stage 2 stopped — no playable moves.")
+            triggerAutoStopAfterCompletion("Stage 2 finished • Auto-stopped")
             return
         }
 
@@ -691,64 +811,81 @@ class BotEngine(private val cfg: BotConfig) {
 
         if (isFull && allCmds.size > 1 && allCmds.last() is ActionCmd.Touch) {
             mCtx.heldSeq = listOf(allCmds.removeAt(allCmds.lastIndex))
-            val fc = fullClears.incrementAndGet()
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "FULL CLEAR %d/%d (L=%d) in %.2fs | %s | %s | Session %d/%d",
-                    res.cleared, blocks.size, res.effTrayLen, res.elapsedMs / 1000.0,
-                    res.profileName, res.hitbox, fc, totalMatches.get()
-                )
-            )
         } else if (isFull && allCmds.size > 2 && allCmds.last() is ActionCmd.HotTime && allCmds[allCmds.size - 2] is ActionCmd.Touch) {
             val htLast = allCmds.removeAt(allCmds.lastIndex)
             val tLast = allCmds.removeAt(allCmds.lastIndex)
             mCtx.heldSeq = listOf(tLast, htLast)
-            val fc = fullClears.incrementAndGet()
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "FULL CLEAR via HT %d/%d in %.2fs | %s | Session %d/%d",
-                    res.cleared, blocks.size, res.elapsedMs / 1000.0, res.profileName, fc, totalMatches.get()
-                )
-            )
         } else {
             mCtx.heldSeq = null
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "PARTIAL %d/%d (L=%d) in %.2fs | %s",
-                    res.cleared, blocks.size, res.effTrayLen, res.elapsedMs / 1000.0, res.profileName
-                )
-            )
         }
 
+        BotLogBus.log("Stage 2 Plan Ready (${res.cleared}/${blocks.size} blocks) — clearing...")
+        BotLogBus.updateProgress(
+            stageBadge = "STAGE 2",
+            headline = "Clearing Stage 2",
+            detail = "Clearing ${res.cleared}/${blocks.size} blocks...",
+            clearedBlocks = 0,
+            totalBlocks = blocks.size,
+            percent = 0
+        )
+        pushNotificationUpdate("Stage 2 • 0/${blocks.size} blocks (0%)", 0, blocks.size, force = true)
+
         mCtx.soloS2Rem = allCmds
-        val out = fireBurstAndTrack(sess, allCmds, mCtx, isPreset = false)
+        val out = fireBurstAndTrack(sess, allCmds, mCtx, isPreset = false, trackProgress = true)
         if (out is BurstOutcome.Dropped) {
             mCtx.soloS2Rem = out.remaining
             throw IOException("Socket drop during Solo Stage 2")
         }
         mCtx.soloS2Rem = emptyList()
-        handlePostStage2Hammer(sess, mCtx, onStatusUpdate)
+        handlePostStage2Hammer(sess, mCtx)
     }
 
+    // ==========================================================================
+    // 2. EXACT three2_2.py TRIO STAGE 2 (BitSet 320-Block + Solo-First + Co-op)
+    // ==========================================================================
     private suspend fun runTrioLeaderStage2Exact(
         sess: WsSession,
         leaderBlocks: List<BlockInfo>,
-        mCtx: MatchContext,
-        onStatusUpdate: (String) -> Unit
+        mCtx: MatchContext
     ) {
-        totalMatches.incrementAndGet()
         val leaderTopo = withContext(Dispatchers.Default) { BoardGraph.buildTopology(leaderBlocks) }
         val n = leaderBlocks.size
 
+        mCtx.uiStageBadge = "STAGE 2"
+        mCtx.uiStageTitle = "Stage 2"
+        mCtx.uiCleared = 0
+        mCtx.uiTotal = n
+
+        BotLogBus.log("Stage 2 Started (Trio) — solving $n blocks...")
+        BotLogBus.updateProgress(
+            stageBadge = "STAGE 2",
+            headline = "Solving Board...",
+            detail = "Analyzing $n blocks (Trio Co-op)...",
+            clearedBlocks = 0,
+            totalBlocks = n,
+            percent = 0
+        )
+        pushNotificationUpdate("Stage 2 (Trio) • Solving $n blocks...", 0, n, force = true)
+
+        // Wait up to 1.0s for Supporters' Stage 2 boards just like three2.py
+        val waitUntil = System.currentTimeMillis() + 1000L
+        while ((mCtx.sup1Blocks == null || mCtx.sup2Blocks == null) && System.currentTimeMillis() < waitUntil && running.get()) {
+            val needSup1 = cfg.sup1Uid > 0L && cfg.sup1Secret.isNotBlank()
+            val needSup2 = cfg.sup2Uid > 0L && cfg.sup2Secret.isNotBlank()
+            if ((!needSup1 || mCtx.sup1Blocks != null) && (!needSup2 || mCtx.sup2Blocks != null)) break
+            delay(60L)
+        }
+
+        val sup1Blocks = mCtx.sup1Blocks
+        val sup2Blocks = mCtx.sup2Blocks
+        val hasAnySup = (sup1Blocks != null || sup2Blocks != null)
+        val sup1Topo = if (sup1Blocks != null) withContext(Dispatchers.Default) { BoardGraph.buildTopology(sup1Blocks) } else null
+        val sup2Topo = if (sup2Blocks != null) withContext(Dispatchers.Default) { BoardGraph.buildTopology(sup2Blocks) } else null
+
         val elapsedMs = maxOf(0.0, NtpClock.trueUtcMs() - mCtx.startMs.toDouble())
         val targetOff = NtpClock.computeTargetOffsetMs(mCtx.startMs, cfg.targetOffsetMs, getCalMs(mCtx))
-        val pass1Ms = (targetOff - elapsedMs - 18_000.0).toInt().coerceIn(5_000, 8_500)
-
-        BotLogBus.log("[TRIO LEADER] Pass 1 Solo-First + Own-WH ($n blocks, ${String.format(Locale.US, "%.1fs", pass1Ms / 1000.0)})...")
-        onStatusUpdate("RID ${sess.rid} | Trio Pass 1...")
+        val pass1Cap = if (hasAnySup) 8_500 else 12_000
+        val pass1Ms = (targetOff - elapsedMs - 18_000.0).toInt().coerceIn(5_000, pass1Cap)
 
         val res1 = withContext(Dispatchers.Default) {
             NativeSolver.solveMode0(
@@ -768,61 +905,89 @@ class BotEngine(private val cfg: BotConfig) {
         val isSoloFull = (p1Cleared >= n && p1Tray <= 6)
 
         if (isSoloFull) {
-            val fc = fullClears.incrementAndGet()
-            BotLogBus.log(
-                String.format(
-                    Locale.US,
-                    "[TRIO] SOLO FULL CLEAR %d/%d in %.2fs | Supporters IDLE | Session %d/%d",
-                    p1Cleared, n, (res1?.elapsedMs ?: 0L) / 1000.0, fc, totalMatches.get()
-                )
-            )
+            // Even on Solo-First Full Clear, sync any Leader-triggered Hot Times (21) with Supporters just like three2.py!
+            val supActsSolo = ArrayList<SupActionSpec>()
+            val taggedP1 = p1Moves.map { TaggedMove(it.cmd.toString(), it.value) }.toMutableList()
+            val s1Init = sup1Topo?.let { SupBitState(BitSet(it.blocks.size), buildInitVisBits(it), emptyList(), 0) }
+            val s2Init = sup2Topo?.let { SupBitState(BitSet(it.blocks.size), buildInitVisBits(it), emptyList(), 0) }
+            val conv = if (hasAnySup) {
+                convertRawLeaderHts(taggedP1, 0, s1Init, sup1Topo, s2Init, sup2Topo, supActsSolo)
+            } else {
+                LeaderHtConvertResult(taggedP1, s1Init, s2Init, 0)
+            }
+
+            val finalRaw = conv.moves.map { tm ->
+                when (tm.kind) {
+                    "150" -> SolverMove(150, tm.val1)
+                    "16" -> SolverMove(16, tm.val1)
+                    "153" -> SolverMove(153, tm.val1)
+                    "21", "LEADER_HT", "COOP_HT" -> SolverMove(21, tm.val1)
+                    else -> SolverMove(150, tm.val1)
+                }
+            }
             val built = buildSegmentsFromMoves(
-                rawMoves = p1Moves,
+                rawMoves = finalRaw,
                 blocks = leaderBlocks,
-                supActions = emptyList(),
+                supActions = supActsSolo,
                 prefixLen = 0,
-                n = n
+                safePrefix = emptyList(),
+                n = n,
+                taggedLookup = conv.moves
             )
+            BotLogBus.log("Stage 2 Plan Ready ($p1Cleared/$n blocks) — clearing...")
+            val kActs = built.finalSupActions.size
             mCtx.leaderPrefixRem = emptyList()
             mCtx.leaderPrefixDone = true
             mCtx.prefixDone = true
             mCtx.prefixDoneEvent.complete(true)
+            mCtx.supActions = built.finalSupActions
+            mCtx.leaderReadyEvents = List(kActs) { CompletableDeferred() }
+            mCtx.supDoneEvents = built.finalSupActions.map { act ->
+                act.participants.keys.associateWith { CompletableDeferred<Boolean>() }
+            }
+            mCtx.leaderAckEvents = List(kActs) { CompletableDeferred() }
             mCtx.leaderSegments = built.segments
+            mCtx.leaderSegIdx = 0
+            mCtx.leaderSegRem = emptyList()
+            mCtx.leaderBarrierDone = false
             mCtx.heldSeq = built.heldSeq
-            mCtx.supActions = emptyList()
             mCtx.planReady = true
             mCtx.planReadyEvent.complete(true)
-            executeLeaderStage2Coordinated(sess, mCtx, onStatusUpdate)
+            executeLeaderStage2Coordinated(sess, mCtx)
             return
         }
 
-        val waitUntil = System.currentTimeMillis() + 1000L
-        while (mCtx.sup1Blocks == null && mCtx.sup2Blocks == null && System.currentTimeMillis() < waitUntil && running.get()) {
-            delay(60L)
-        }
-
-        val sup1Blocks = mCtx.sup1Blocks
-        val sup2Blocks = mCtx.sup2Blocks
-        val sup1Topo = if (sup1Blocks != null) withContext(Dispatchers.Default) { BoardGraph.buildTopology(sup1Blocks) } else null
-        val sup2Topo = if (sup2Blocks != null) withContext(Dispatchers.Default) { BoardGraph.buildTopology(sup2Blocks) } else null
-
-        BotLogBus.log("[TRIO CO-OP] Pass 1 got $p1Cleared/$n (SUP1=${sup1Blocks?.size ?: 0}, SUP2=${sup2Blocks?.size ?: 0}). Planning rescue...")
-        onStatusUpdate("RID ${sess.rid} | Trio Co-op...")
+        BotLogBus.updateProgress(
+            stageBadge = "STAGE 2",
+            headline = "Co-op Rescue...",
+            detail = "Coordinating teammates for full clear...",
+            clearedBlocks = 0,
+            totalBlocks = n,
+            percent = 0
+        )
+        pushNotificationUpdate("Stage 2 (Trio) • Planning Co-op rescue...", 0, n, force = true)
 
         val safePrefix = ArrayList<ActionCmd>()
         var prefixLen = 0
-        if (sup1Topo != null || sup2Topo != null) {
-            val simCheck = BoardGraph.simulateLeaderPrefix(leaderTopo, p1Moves, minOf(p1Moves.size, (p1Moves.size * 0.45).toInt()))
-            if (simCheck.valid && simCheck.whIdx < 0 && simCheck.cleared >= 25 && simCheck.cleared <= minOf(110, p1Cleared - 35)) {
-                prefixLen = (p1Moves.size * 0.45).toInt()
-                for (k in 0 until prefixLen) {
-                    val mv = p1Moves[k]
-                    if (mv.cmd == 150 && mv.value in leaderBlocks.indices) {
-                        safePrefix.add(ActionCmd.Touch(leaderBlocks[mv.value].id, sess.cred.uid))
-                    } else if (mv.cmd == 16 && mv.value in leaderBlocks.indices) {
-                        safePrefix.add(ActionCmd.WhPush(leaderBlocks[mv.value].id, sess.cred.uid))
-                    } else if (mv.cmd == 153 && mv.value in leaderBlocks.indices) {
-                        safePrefix.add(ActionCmd.WhPull(leaderBlocks[mv.value].id, sess.cred.uid))
+        var prefixHasWh = false
+        if (hasAnySup && p1Cleared > 65) {
+            val candPrefLen = minOf(p1Moves.size, (p1Moves.size * 0.45).toInt())
+            val firstHtIdx = p1Moves.indexOfFirst { it.cmd == 21 }.let { if (it < 0) p1Moves.size else it }
+            val safeLim = minOf(candPrefLen, firstHtIdx)
+            if (safeLim >= 25) {
+                val simCheck = BoardGraph.simulateLeaderPrefix(leaderTopo, p1Moves, safeLim)
+                if (simCheck.valid && simCheck.whIdx < 0 && simCheck.trayIndices.size <= 4 && simCheck.cleared <= minOf(110, p1Cleared - 48)) {
+                    prefixLen = safeLim
+                    for (k in 0 until prefixLen) {
+                        val mv = p1Moves[k]
+                        if (mv.cmd == 150 && mv.value in leaderBlocks.indices) {
+                            safePrefix.add(ActionCmd.Touch(leaderBlocks[mv.value].id, sess.cred.uid))
+                        } else if (mv.cmd == 16 && mv.value in leaderBlocks.indices) {
+                            safePrefix.add(ActionCmd.WhPush(leaderBlocks[mv.value].id, sess.cred.uid))
+                            prefixHasWh = true
+                        } else if (mv.cmd == 153 && mv.value in leaderBlocks.indices) {
+                            safePrefix.add(ActionCmd.WhPull(leaderBlocks[mv.value].id, sess.cred.uid))
+                        }
                     }
                 }
             }
@@ -830,6 +995,7 @@ class BotEngine(private val cfg: BotConfig) {
 
         mCtx.leaderPrefixRem = safePrefix
         mCtx.leaderPrefixDone = safePrefix.isEmpty()
+        mCtx.supWaitForPrefix = prefixHasWh
         if (safePrefix.isEmpty()) {
             mCtx.prefixDone = true
             mCtx.prefixDoneEvent.complete(true)
@@ -846,12 +1012,14 @@ class BotEngine(private val cfg: BotConfig) {
                 p1Moves = p1Moves,
                 p1Cleared = p1Cleared,
                 p1Tray = p1Tray,
-                prefixLen = prefixLen
+                prefixLen = prefixLen,
+                safePrefix = safePrefix,
+                startMs = mCtx.startMs
             )
         }
 
         if (safePrefix.isNotEmpty()) {
-            val pOut = fireBurstAndTrack(sess, safePrefix, mCtx, isPreset = false)
+            val pOut = fireBurstAndTrack(sess, safePrefix, mCtx, isPreset = false, trackProgress = true)
             if (pOut is BurstOutcome.Dropped) {
                 mCtx.leaderPrefixRem = pOut.remaining
                 planJob.cancel()
@@ -881,15 +1049,159 @@ class BotEngine(private val cfg: BotConfig) {
         mCtx.planReady = true
         mCtx.planReadyEvent.complete(true)
 
-        val solvedCount: Int = planResult.cleared
-        if (solvedCount >= n) {
-            val fc = fullClears.incrementAndGet()
-            BotLogBus.log("[TRIO CO-OP] Plan solved $solvedCount/$n ($kActs actions) | Session $fc/${totalMatches.get()}")
-        } else {
-            BotLogBus.log("[TRIO CO-OP] Plan reached $solvedCount/$n ($kActs actions)")
-        }
+        BotLogBus.log("Stage 2 Co-op Plan Ready (${planResult.cleared}/$n blocks) — clearing...")
+        executeLeaderStage2Coordinated(sess, mCtx)
+    }
 
-        executeLeaderStage2Coordinated(sess, mCtx, onStatusUpdate)
+    private fun tileType(u: Int, blocks: List<BlockInfo>): Int {
+        return if (u >= 0) blocks[u].type else (-100 - u)
+    }
+
+    private fun buildInitVisBits(topo: BoardTopology): BitSet {
+        val bs = BitSet(topo.blocks.size)
+        for (i in topo.blocks.indices) {
+            if (topo.covers[i].isEmpty()) bs.set(i)
+        }
+        return bs
+    }
+
+    private fun bitSetToSet(bs: BitSet): Set<Int> {
+        val s = HashSet<Int>(bs.cardinality() + 8)
+        var i = bs.nextSetBit(0)
+        while (i >= 0) {
+            s.add(i)
+            i = bs.nextSetBit(i + 1)
+        }
+        return s
+    }
+
+    private fun applySpecificHotTimeBits(
+        remIn: BitSet,
+        visIn: BitSet,
+        elimType: Int,
+        topo: BoardTopology
+    ): Pair<BitSet, BitSet> {
+        val n = topo.blocks.size
+        val rem = remIn.clone() as BitSet
+        val vis = visIn.clone() as BitSet
+        for (j in 0 until n) {
+            if (!rem.get(j) && topo.blocks[j].type == elimType) {
+                rem.set(j)
+                vis.clear(j)
+            }
+        }
+        for (j in 0 until n) {
+            if (!rem.get(j) && !vis.get(j)) {
+                var unc = true
+                for (cv in topo.covers[j]) {
+                    if (!rem.get(cv)) { unc = false; break }
+                }
+                if (unc) vis.set(j)
+            }
+        }
+        return rem to vis
+    }
+
+    private fun pickValidHtTypeAndFallbacks(
+        preferred: Int,
+        rem: BitSet,
+        vis: BitSet,
+        topo: BoardTopology
+    ): Pair<Int, List<Int>> {
+        val blocks = topo.blocks
+        val visNon1 = HashSet<Int>()
+        val visAll = HashSet<Int>()
+        var bi = vis.nextSetBit(0)
+        while (bi >= 0) {
+            if (bi in blocks.indices) {
+                val bt = blocks[bi].type
+                visAll.add(bt)
+                if (bt != 1) visNon1.add(bt)
+            }
+            bi = vis.nextSetBit(bi + 1)
+        }
+        val rankedNon1 = visNon1.sortedByDescending { t ->
+            var sum = 0
+            for (idx in blocks.indices) {
+                if (!rem.get(idx) && blocks[idx].type == t) sum += topo.depthW[idx]
+            }
+            sum
+        }
+        val rankedAll = ArrayList<Int>(rankedNon1.size + 1)
+        rankedAll.addAll(rankedNon1)
+        if (visAll.contains(1)) rankedAll.add(1)
+
+        if (rankedAll.isEmpty()) {
+            for (idx in blocks.indices) {
+                if (!rem.get(idx) && blocks[idx].type != 1) {
+                    return blocks[idx].type to emptyList()
+                }
+            }
+            return preferred to emptyList()
+        }
+        return if (visAll.contains(preferred)) {
+            preferred to rankedAll.filter { it != preferred }.take(5)
+        } else {
+            rankedAll[0] to rankedAll.drop(1).take(5)
+        }
+    }
+
+    private fun convertRawLeaderHts(
+        moves: List<TaggedMove>,
+        startScanIdx: Int,
+        sup1In: SupBitState?,
+        sup1Topo: BoardTopology?,
+        sup2In: SupBitState?,
+        sup2Topo: BoardTopology?,
+        supActions: MutableList<SupActionSpec>
+    ): LeaderHtConvertResult {
+        val out = ArrayList<TaggedMove>(moves.size)
+        val safeStart = startScanIdx.coerceIn(0, moves.size)
+        for (i in 0 until safeStart) out.add(moves[i])
+
+        var lastHtLen = safeStart
+        var curS1 = sup1In
+        var curS2 = sup2In
+
+        for (i in safeStart until moves.size) {
+            val mv = moves[i]
+            if (mv.kind == "21") {
+                val lHtT = mv.val1
+                val parts = LinkedHashMap<String, SupParticipantSpec>()
+                if (sup1Topo != null && curS1 != null && cfg.sup1Uid > 0L) {
+                    val (s1Ht, s1Fb) = pickValidHtTypeAndFallbacks(lHtT, curS1.rem, curS1.vis, sup1Topo)
+                    parts["SUPPORTER1"] = SupParticipantSpec(
+                        preSeq = ArrayList(),
+                        barrierCmds = listOf(ActionCmd.HotTime(s1Ht, cfg.sup1Uid, s1Fb)),
+                        canPushEarly = false,
+                        waitForOwner = null
+                    )
+                    val (nr, nv) = applySpecificHotTimeBits(curS1.rem, curS1.vis, s1Ht, sup1Topo)
+                    curS1 = SupBitState(nr, nv, emptyList(), 0)
+                }
+                if (sup2Topo != null && curS2 != null && cfg.sup2Uid > 0L) {
+                    val (s2Ht, s2Fb) = pickValidHtTypeAndFallbacks(lHtT, curS2.rem, curS2.vis, sup2Topo)
+                    parts["SUPPORTER2"] = SupParticipantSpec(
+                        preSeq = ArrayList(),
+                        barrierCmds = listOf(ActionCmd.HotTime(s2Ht, cfg.sup2Uid, s2Fb)),
+                        canPushEarly = false,
+                        waitForOwner = null
+                    )
+                    val (nr, nv) = applySpecificHotTimeBits(curS2.rem, curS2.vis, s2Ht, sup2Topo)
+                    curS2 = SupBitState(nr, nv, emptyList(), 0)
+                }
+                if (parts.isNotEmpty()) {
+                    supActions.add(SupActionSpec("LEADER_HT", null, parts, desc = "Leader HT"))
+                    out.add(TaggedMove("LEADER_HT", lHtT))
+                    lastHtLen = out.size
+                } else {
+                    out.add(mv)
+                }
+            } else {
+                out.add(mv)
+            }
+        }
+        return LeaderHtConvertResult(out, curS1, curS2, lastHtLen)
     }
 
     private fun planMultiRoundCoop(
@@ -902,27 +1214,33 @@ class BotEngine(private val cfg: BotConfig) {
         p1Moves: List<SolverMove>,
         p1Cleared: Int,
         p1Tray: Int,
-        prefixLen: Int
+        prefixLen: Int,
+        safePrefix: List<ActionCmd>,
+        startMs: Long
     ): CoopPlanOutput {
         val n = leaderBlocks.size
-        var working = p1Moves.map { TaggedMove(it.cmd.toString(), it.value) }.toMutableList()
+        val supActions = ArrayList<SupActionSpec>()
+
+        var s1State = sup1Topo?.let { SupBitState(BitSet(it.blocks.size), buildInitVisBits(it), emptyList(), 0) }
+        var s2State = sup2Topo?.let { SupBitState(BitSet(it.blocks.size), buildInitVisBits(it), emptyList(), 0) }
+
+        val initTagged = p1Moves.map { TaggedMove(it.cmd.toString(), it.value) }
+        val initConv = convertRawLeaderHts(initTagged, prefixLen, s1State, sup1Topo, s2State, sup2Topo, supActions)
+        var working = initConv.moves
+        s1State = initConv.sup1
+        s2State = initConv.sup2
+        var lastLockedLen = maxOf(prefixLen, initConv.lastHtLockLen)
+
         var bestCleanCleared = p1Cleared
         var bestCleanTray = p1Tray
         var bestWorking = working.toMutableList()
-        var lastLockedLen = prefixLen
 
-        var s1Rem = 0L
-        var s1Vis = sup1Topo?.let { buildInitVisMask(it) } ?: 0L
-        var s1Tray = emptyList<Int>()
-        var s1Banked = 0
+        val elapsedS = if (startMs > 0L) maxOf(0.0, (NtpClock.trueUtcMs() - startMs) / 1000.0) else 0.0
+        val remWireEst = maxOf(6.0, (n - safePrefix.size) * 0.068 + 3.8)
+        val hardClockBudget = maxOf(4.5, (cfg.targetOffsetMs / 1000.0) - elapsedS - remWireEst)
+        val effCoopBudgetMs = (minOf(16.5, hardClockBudget) * 1000.0).toLong()
+        val planDeadlineMs = System.currentTimeMillis() + effCoopBudgetMs
 
-        var s2Rem = 0L
-        var s2Vis = sup2Topo?.let { buildInitVisMask(it) } ?: 0L
-        var s2Tray = emptyList<Int>()
-        var s2Banked = 0
-
-        val supActions = ArrayList<SupActionSpec>()
-        val planDeadlineMs = System.currentTimeMillis() + 14_500L
         var lastBorrowOwner: String? = null
         var bridgesUsed = 0
         var deepStallsUsed = 0
@@ -934,9 +1252,9 @@ class BotEngine(private val cfg: BotConfig) {
 
         fun replayCheckpoints(): List<Triple<Int, LeaderSimState, List<TaggedMove>>> {
             val out = ArrayList<Triple<Int, LeaderSimState, List<TaggedMove>>>()
-            var rem = 0L
-            var vis = buildInitVisMask(leaderTopo)
-            val tray = ArrayList<Int>()
+            val rem = BitSet(n)
+            val vis = buildInitVisBits(leaderTopo)
+            val tray = ArrayList<Int>(8)
             var wh = -1
             var banked = 0
             var diam = 0
@@ -946,16 +1264,18 @@ class BotEngine(private val cfg: BotConfig) {
                 when (tm.kind) {
                     "150" -> {
                         val bi = tm.val1
-                        if (bi !in 0 until n || (rem and (1L shl bi)) != 0L) break
+                        if (bi !in 0 until n || rem.get(bi)) break
                         var covOk = true
-                        for (c in leaderTopo.covers[bi]) if ((rem and (1L shl c)) == 0L) { covOk = false; break }
+                        for (c in leaderTopo.covers[bi]) {
+                            if (!rem.get(c)) { covOk = false; break }
+                        }
                         if (!covOk) break
-                        rem = rem or (1L shl bi)
-                        vis = vis and (1L shl bi).inv()
+                        rem.set(bi)
+                        vis.clear(bi)
                         val pt = leaderBlocks[bi].type
-                        val same = tray.count { leaderBlocks[it].type == pt }
+                        val same = tray.count { tileType(it, leaderBlocks) == pt }
                         if (same == 2) {
-                            tray.removeAll { leaderBlocks[it].type == pt }
+                            tray.removeAll { tileType(it, leaderBlocks) == pt }
                             if (pt == 1) diam++
                             if (wh < 0 && banked < 3) banked++
                         } else {
@@ -963,10 +1283,12 @@ class BotEngine(private val cfg: BotConfig) {
                             tray.add(bi)
                         }
                         for (ch in leaderTopo.coveredBy[bi]) {
-                            if ((rem and (1L shl ch)) == 0L) {
+                            if (!rem.get(ch)) {
                                 var unc = true
-                                for (cv in leaderTopo.covers[ch]) if ((rem and (1L shl cv)) == 0L) { unc = false; break }
-                                if (unc) vis = vis or (1L shl ch)
+                                for (cv in leaderTopo.covers[ch]) {
+                                    if (!rem.get(cv)) { unc = false; break }
+                                }
+                                if (unc) vis.set(ch)
                             }
                         }
                         acc.add(tm)
@@ -983,9 +1305,9 @@ class BotEngine(private val cfg: BotConfig) {
                         val bi = tm.val1
                         if (wh != bi || bi !in 0 until n) break
                         val wt = leaderBlocks[bi].type
-                        val same = tray.count { leaderBlocks[it].type == wt }
+                        val same = tray.count { tileType(it, leaderBlocks) == wt }
                         if (same >= 2) {
-                            tray.removeAll { leaderBlocks[it].type == wt }
+                            tray.removeAll { tileType(it, leaderBlocks) == wt }
                             if (wt == 1) diam++
                         } else {
                             if (tray.size >= 6) break
@@ -998,9 +1320,9 @@ class BotEngine(private val cfg: BotConfig) {
                     "SUP_PULL" -> {
                         val bt = tm.val1
                         if (wh >= 0) break
-                        val same = tray.count { leaderBlocks[it].type == bt }
+                        val same = tray.count { tileType(it, leaderBlocks) == bt }
                         if (same >= 2) {
-                            tray.removeAll { leaderBlocks[it].type == bt }
+                            tray.removeAll { tileType(it, leaderBlocks) == bt }
                             if (bt == 1) diam++
                         } else {
                             if (tray.size >= 6) break
@@ -1012,16 +1334,18 @@ class BotEngine(private val cfg: BotConfig) {
                     "21", "COOP_HT", "LEADER_HT" -> {
                         val ht = tm.val1
                         for (j in 0 until n) {
-                            if ((rem and (1L shl j)) == 0L && leaderBlocks[j].type == ht) {
-                                rem = rem or (1L shl j)
-                                vis = vis and (1L shl j).inv()
+                            if (!rem.get(j) && leaderBlocks[j].type == ht) {
+                                rem.set(j)
+                                vis.clear(j)
                             }
                         }
                         for (j in 0 until n) {
-                            if ((rem and (1L shl j)) == 0L && (vis and (1L shl j)) == 0L) {
+                            if (!rem.get(j) && !vis.get(j)) {
                                 var unc = true
-                                for (cv in leaderTopo.covers[j]) if ((rem and (1L shl cv)) == 0L) { unc = false; break }
-                                if (unc) vis = vis or (1L shl j)
+                                for (cv in leaderTopo.covers[j]) {
+                                    if (!rem.get(cv)) { unc = false; break }
+                                }
+                                if (unc) vis.set(j)
                             }
                         }
                         tray.clear()
@@ -1030,15 +1354,16 @@ class BotEngine(private val cfg: BotConfig) {
                         acc.add(tm)
                     }
                 }
-                val remSet = HashSet<Int>()
-                for (j in 0 until n) if ((rem and (1L shl j)) != 0L) remSet.add(j)
-                val sim = LeaderSimState(remSet.size, remSet, tray.filter { it >= 0 }, diam, banked, wh, true)
-                out.add(Triple(acc.size, sim, acc.toList()))
+                if (tray.all { it >= 0 }) {
+                    val remSet = bitSetToSet(rem)
+                    val sim = LeaderSimState(remSet.size, remSet, tray.toList(), diam, banked, wh, true)
+                    out.add(Triple(acc.size, sim, acc.toList()))
+                }
             }
             return out
         }
 
-        for (_round in 1..24) {
+        for (_round in 1..32) {
             if (bestCleanCleared >= n || System.currentTimeMillis() >= planDeadlineMs) break
             val allCks = replayCheckpoints()
             val elig = allCks.filter { it.first >= lastLockedLen && it.second.whIdx < 0 && it.second.trayIndices.size <= 5 }
@@ -1056,33 +1381,35 @@ class BotEngine(private val cfg: BotConfig) {
 
             var lockedThisRound = false
 
+            // PHASE A: Co-op Supporter Diamond Farm + Synchronized Hot Time
             val bestDCk = picked.maxByOrNull { it.second.diamonds * 1000 + it.second.cleared }
             if (coopHtPossible && bestDCk != null && (planDeadlineMs - System.currentTimeMillis()) > 1000L) {
                 val lDiam = bestDCk.second.diamonds
                 val needD = 5 - lDiam
                 if (needD in 1..4) {
-                    val d1Avail = if (sup1Blocks != null) countDiamondTriplets(sup1Blocks, s1Rem, s1Tray) else 0
-                    val d2Avail = if (sup2Blocks != null) countDiamondTriplets(sup2Blocks, s2Rem, s2Tray) else 0
+                    val d1Avail = if (sup1Blocks != null && s1State != null) countDiamondTripletsBits(sup1Blocks, s1State) else 0
+                    val d2Avail = if (sup2Blocks != null && s2State != null) countDiamondTripletsBits(sup2Blocks, s2State) else 0
 
                     var farmerRole: String? = null
                     var farmerUid = 0L
                     var farmerBlocks: List<BlockInfo>? = null
+                    var farmerTopo: BoardTopology? = null
                     var farmPath: List<Int>? = null
 
-                    if (d1Avail >= needD && needD <= 3 && sup1Blocks != null && sup1Topo != null) {
-                        farmPath = BoardGraph.solveSupporterDiamondFarm(sup1Topo, remLongToSet(s1Rem), s1Tray, needD, 50)
+                    if (d1Avail >= needD && needD <= 3 && sup1Blocks != null && sup1Topo != null && s1State != null) {
+                        farmPath = BoardGraph.solveSupporterDiamondFarm(sup1Topo, bitSetToSet(s1State.rem), s1State.tray, needD, 50)
                         if (farmPath != null) {
-                            farmerRole = "SUPPORTER1"; farmerUid = cfg.sup1Uid; farmerBlocks = sup1Blocks
+                            farmerRole = "SUPPORTER1"; farmerUid = cfg.sup1Uid; farmerBlocks = sup1Blocks; farmerTopo = sup1Topo
                         }
                     }
-                    if (farmPath == null && d2Avail >= needD && needD <= 3 && sup2Blocks != null && sup2Topo != null) {
-                        farmPath = BoardGraph.solveSupporterDiamondFarm(sup2Topo, remLongToSet(s2Rem), s2Tray, needD, 50)
+                    if (farmPath == null && d2Avail >= needD && needD <= 3 && sup2Blocks != null && sup2Topo != null && s2State != null) {
+                        farmPath = BoardGraph.solveSupporterDiamondFarm(sup2Topo, bitSetToSet(s2State.rem), s2State.tray, needD, 50)
                         if (farmPath != null) {
-                            farmerRole = "SUPPORTER2"; farmerUid = cfg.sup2Uid; farmerBlocks = sup2Blocks
+                            farmerRole = "SUPPORTER2"; farmerUid = cfg.sup2Uid; farmerBlocks = sup2Blocks; farmerTopo = sup2Topo
                         }
                     }
 
-                    if (farmPath != null && farmerRole != null && farmerBlocks != null) {
+                    if (farmPath != null && farmerRole != null && farmerBlocks != null && farmerTopo != null) {
                         val sim = bestDCk.second
                         val htTypes = leaderBlocks
                             .filterIndexed { idx, _ -> !sim.remIndices.contains(idx) && isUncoveredSet(idx, sim.remIndices, leaderTopo) }
@@ -1108,42 +1435,58 @@ class BotEngine(private val cfg: BotConfig) {
                             }
                             if (winEntry != null && (winEntry.cleared > bestCleanCleared || (winEntry.cleared == bestCleanCleared && winEntry.effTrayLen < bestCleanTray))) {
                                 val winHtT = candTypes[winEntry.candId] ?: htTypes.first()
-                                val preCmds = ArrayList<ActionCmd.Touch>()
-                                var curFRem = s1Rem
-                                var curFVis = s1Vis
+                                val fCur = if (farmerRole == "SUPPORTER1") s1State!! else s2State!!
+                                val curFRem = fCur.rem.clone() as BitSet
+                                val curFVis = fCur.vis.clone() as BitSet
+                                val preCmds = ArrayList<ActionCmd.Touch>(farmPath.size)
                                 for (bi in farmPath) {
                                     preCmds.add(ActionCmd.Touch(farmerBlocks[bi].id, farmerUid))
-                                    curFRem = curFRem or (1L shl bi)
-                                    curFVis = curFVis and (1L shl bi).inv()
+                                    curFRem.set(bi)
+                                    curFVis.clear(bi)
+                                    for (ch in farmerTopo.coveredBy[bi]) {
+                                        if (!curFRem.get(ch)) {
+                                            var unc = true
+                                            for (cv in farmerTopo.covers[ch]) if (!curFRem.get(cv)) { unc = false; break }
+                                            if (unc) curFVis.set(ch)
+                                        }
+                                    }
                                 }
-                                val supHtT = pickSupporterHtType(farmerBlocks, curFRem, curFVis, winHtT)
+                                val (supHtT, supHtFb) = pickValidHtTypeAndFallbacks(winHtT, curFRem, curFVis, farmerTopo)
+                                val (postFRem, postFVis) = applySpecificHotTimeBits(curFRem, curFVis, supHtT, farmerTopo)
+                                val newFarmerState = SupBitState(postFRem, postFVis, emptyList(), 0)
+
                                 val parts = LinkedHashMap<String, SupParticipantSpec>()
                                 parts[farmerRole] = SupParticipantSpec(
                                     preSeq = preCmds,
-                                    barrierCmds = listOf(ActionCmd.HotTime(supHtT, farmerUid)),
+                                    barrierCmds = listOf(ActionCmd.HotTime(supHtT, farmerUid, supHtFb)),
                                     canPushEarly = false,
                                     waitForOwner = null
                                 )
                                 val otherRole = if (farmerRole == "SUPPORTER1") "SUPPORTER2" else "SUPPORTER1"
                                 val otherUid = if (farmerRole == "SUPPORTER1") cfg.sup2Uid else cfg.sup1Uid
-                                val otherBlocks = if (farmerRole == "SUPPORTER1") sup2Blocks else sup1Blocks
-                                if (otherBlocks != null && otherUid > 0L) {
-                                    val oHtT = pickSupporterHtType(otherBlocks, 0L, 0L, winHtT)
+                                val otherTopo = if (farmerRole == "SUPPORTER1") sup2Topo else sup1Topo
+                                val otherCur = if (farmerRole == "SUPPORTER1") s2State else s1State
+                                var newOtherState = otherCur
+                                if (otherTopo != null && otherCur != null && otherUid > 0L) {
+                                    val (oHtT, oHtFb) = pickValidHtTypeAndFallbacks(winHtT, otherCur.rem, otherCur.vis, otherTopo)
                                     parts[otherRole] = SupParticipantSpec(
                                         preSeq = ArrayList(),
-                                        barrierCmds = listOf(ActionCmd.HotTime(oHtT, otherUid)),
+                                        barrierCmds = listOf(ActionCmd.HotTime(oHtT, otherUid, oHtFb)),
                                         canPushEarly = false,
                                         waitForOwner = farmerRole
                                     )
+                                    val (postORem, postOVis) = applySpecificHotTimeBits(otherCur.rem, otherCur.vis, oHtT, otherTopo)
+                                    newOtherState = SupBitState(postORem, postOVis, emptyList(), 0)
                                 }
-                                supActions.add(
-                                    SupActionSpec(
-                                        kind = "COOP_HT",
-                                        owner = farmerRole,
-                                        participants = parts,
-                                        desc = "Co-op HT ($farmerRole farmed ${needD}d -> Leader T$winHtT)"
-                                    )
-                                )
+                                if (farmerRole == "SUPPORTER1") {
+                                    s1State = newFarmerState
+                                    s2State = newOtherState
+                                } else {
+                                    s2State = newFarmerState
+                                    s1State = newOtherState
+                                }
+
+                                supActions.add(SupActionSpec("COOP_HT", farmerRole, parts, desc = "Co-op HT"))
                                 val newList = ArrayList<TaggedMove>()
                                 newList.addAll(bestDCk.third)
                                 newList.add(TaggedMove("COOP_HT", winHtT))
@@ -1155,8 +1498,12 @@ class BotEngine(private val cfg: BotConfig) {
                                         21 -> newList.add(TaggedMove("21", sm.value))
                                     }
                                 }
-                                working = newList
-                                lastLockedLen = bestDCk.first + 1
+                                val htLock = bestDCk.first + 1
+                                val postConv = convertRawLeaderHts(newList, htLock, s1State, sup1Topo, s2State, sup2Topo, supActions)
+                                working = postConv.moves
+                                s1State = postConv.sup1
+                                s2State = postConv.sup2
+                                lastLockedLen = maxOf(htLock, postConv.lastHtLockLen)
                                 bestCleanCleared = winEntry.cleared
                                 bestCleanTray = winEntry.effTrayLen
                                 bestWorking = working.toMutableList()
@@ -1169,6 +1516,7 @@ class BotEngine(private val cfg: BotConfig) {
 
             if (lockedThisRound) continue
 
+            // PHASE B: 1x + 2x Supporter Borrow Candidates via C++17 Mode 1 Batch
             val singleCands = ArrayList<Triple<Int, Int, CoopCandidateInput>>()
             val doubleCands = ArrayList<Triple<Int, Int, CoopCandidateInput>>()
             val candMeta = HashMap<Int, Triple<Int, Int, List<TaggedMove>>>()
@@ -1183,7 +1531,7 @@ class BotEngine(private val cfg: BotConfig) {
                 }
                 for ((tVal, cnt) in tCounts) {
                     if (nextCid >= 12) break
-                    val supAvail = countTypeAvailable(sup1Blocks, s1Rem, s1Tray, tVal) + countTypeAvailable(sup2Blocks, s2Rem, s2Tray, tVal)
+                    val supAvail = countTypeAvailableBits(sup1Blocks, s1State, tVal) + countTypeAvailableBits(sup2Blocks, s2State, tVal)
                     if (supAvail < 1) continue
 
                     if (cnt >= 2) {
@@ -1241,17 +1589,15 @@ class BotEngine(private val cfg: BotConfig) {
                 if (!isProgress) continue
 
                 if (bCnt == 1) {
-                    val hunt = hunt1x(bType, sup1Blocks, sup1Topo, s1Rem, s1Vis, s1Tray, s1Banked, sup2Blocks, sup2Topo, s2Rem, s2Vis, s2Tray, s2Banked, lastBorrowOwner)
+                    val hunt = hunt1x(bType, sup1Blocks, sup1Topo, s1State, sup2Blocks, sup2Topo, s2State, lastBorrowOwner)
                     if (hunt != null) {
                         val (ownerRole, ownerUid, bidStr, prepCmds, updS1, updS2) = hunt
-                        if (updS1 != null) { s1Rem = updS1.first; s1Vis = updS1.second; s1Tray = updS1.third; s1Banked = updS1.fourth }
-                        if (updS2 != null) { s2Rem = updS2.first; s2Vis = updS2.second; s2Tray = updS2.third; s2Banked = updS2.fourth }
+                        if (updS1 != null) s1State = updS1
+                        if (updS2 != null) s2State = updS2
                         lastBorrowOwner = ownerRole
 
                         val patchedPref = prefTagged.map { tm ->
-                            if (tm.kind == "SUP_PULL" && tm.val1 == bType && tm.bidStr.isEmpty()) {
-                                tm.copy(bidStr = bidStr)
-                            } else tm
+                            if (tm.kind == "SUP_PULL" && tm.val1 == bType && tm.bidStr.isEmpty()) tm.copy(bidStr = bidStr) else tm
                         }
                         val nextWork = ArrayList<TaggedMove>(patchedPref.size + r.moves.size)
                         nextWork.addAll(patchedPref)
@@ -1271,11 +1617,14 @@ class BotEngine(private val cfg: BotConfig) {
                                 waitForOwner = null
                             )
                         )
-                        supActions.add(SupActionSpec("SUP_BORROW", ownerRole, parts, desc = "$ownerRole 1x Type $bType ($bidStr)"))
+                        supActions.add(SupActionSpec("SUP_BORROW", ownerRole, parts, desc = "Borrow 1x"))
                         val strictProg = r.cleared > bestCleanCleared || (r.cleared == bestCleanCleared && r.effTrayLen < bestCleanTray)
                         if (!strictProg) bridgesUsed++
-                        working = nextWork
-                        lastLockedLen = patchedPref.size
+                        val postConv = convertRawLeaderHts(nextWork, patchedPref.size, s1State, sup1Topo, s2State, sup2Topo, supActions)
+                        working = postConv.moves
+                        s1State = postConv.sup1
+                        s2State = postConv.sup2
+                        lastLockedLen = maxOf(patchedPref.size, postConv.lastHtLockLen)
                         bestCleanCleared = r.cleared
                         bestCleanTray = r.effTrayLen
                         bestWorking = working.toMutableList()
@@ -1283,19 +1632,17 @@ class BotEngine(private val cfg: BotConfig) {
                         break
                     }
                 } else {
-                    val hunt2 = hunt2x(bType, sup1Blocks, sup1Topo, s1Rem, s1Vis, s1Tray, s1Banked, sup2Blocks, sup2Topo, s2Rem, s2Vis, s2Tray, s2Banked, lastBorrowOwner)
+                    val hunt2 = hunt2x(bType, sup1Blocks, sup1Topo, s1State, sup2Blocks, sup2Topo, s2State, lastBorrowOwner)
                     if (hunt2 != null) {
                         val (aRole, aUid, aBid, aPrep, bRole, bUid, bBid, bPrep, updS1, updS2) = hunt2
-                        if (updS1 != null) { s1Rem = updS1.first; s1Vis = updS1.second; s1Tray = updS1.third; s1Banked = updS1.fourth }
-                        if (updS2 != null) { s2Rem = updS2.first; s2Vis = updS2.second; s2Tray = updS2.third; s2Banked = updS2.fourth }
+                        if (updS1 != null) s1State = updS1
+                        if (updS2 != null) s2State = updS2
                         lastBorrowOwner = bRole
 
                         var pullIdx = 0
                         val pulls = listOf(aBid, bBid)
                         val patchedPref = prefTagged.map { tm ->
-                            if (tm.kind == "SUP_PULL" && tm.bidStr.isEmpty() && pullIdx < pulls.size) {
-                                tm.copy(bidStr = pulls[pullIdx++])
-                            } else tm
+                            if (tm.kind == "SUP_PULL" && tm.bidStr.isEmpty() && pullIdx < pulls.size) tm.copy(bidStr = pulls[pullIdx++]) else tm
                         }
                         val nextWork = ArrayList<TaggedMove>(patchedPref.size + r.moves.size)
                         nextWork.addAll(patchedPref)
@@ -1311,20 +1658,23 @@ class BotEngine(private val cfg: BotConfig) {
                             SupActionSpec(
                                 "SUP_BORROW", aRole,
                                 mapOf(aRole to SupParticipantSpec(aPrep.toMutableList(), listOf(ActionCmd.WhPush(aBid, aUid)), false, null)),
-                                desc = "$aRole 2x(A) Type $bType ($aBid)"
+                                desc = "Borrow 2x(A)"
                             )
                         )
                         supActions.add(
                             SupActionSpec(
                                 "SUP_BORROW", bRole,
                                 mapOf(bRole to SupParticipantSpec(bPrep.toMutableList(), listOf(ActionCmd.WhPush(bBid, bUid)), false, null)),
-                                desc = "$bRole 2x(B) Type $bType ($bBid)"
+                                desc = "Borrow 2x(B)"
                             )
                         )
                         val strictProg = r.cleared > bestCleanCleared || (r.cleared == bestCleanCleared && r.effTrayLen < bestCleanTray)
                         if (!strictProg) bridgesUsed++
-                        working = nextWork
-                        lastLockedLen = patchedPref.size
+                        val postConv = convertRawLeaderHts(nextWork, patchedPref.size, s1State, sup1Topo, s2State, sup2Topo, supActions)
+                        working = postConv.moves
+                        s1State = postConv.sup1
+                        s2State = postConv.sup2
+                        lastLockedLen = maxOf(patchedPref.size, postConv.lastHtLockLen)
                         bestCleanCleared = r.cleared
                         bestCleanTray = r.effTrayLen
                         bestWorking = working.toMutableList()
@@ -1358,6 +1708,7 @@ class BotEngine(private val cfg: BotConfig) {
             blocks = leaderBlocks,
             supActions = supActions,
             prefixLen = prefixLen,
+            safePrefix = safePrefix,
             n = n,
             taggedLookup = bestWorking
         )
@@ -1369,6 +1720,7 @@ class BotEngine(private val cfg: BotConfig) {
         blocks: List<BlockInfo>,
         supActions: List<SupActionSpec>,
         prefixLen: Int,
+        safePrefix: List<ActionCmd>,
         n: Int,
         taggedLookup: List<TaggedMove>? = null
     ): BuiltSegments {
@@ -1439,26 +1791,23 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val finalActs = supActions.take(syncUsed)
+
+        // Exact three2.py canPushEarly optimization: push early if preceding leader segment only touches (150)
+        for ((j, act) in finalActs.withIndex()) {
+            if (act.kind == "SUP_BORROW") {
+                val prec: List<ActionCmd> = if (j == 0) {
+                    safePrefix + segs[0]
+                } else {
+                    segs.getOrNull(j)?.drop(1) ?: emptyList()
+                }
+                val earlyOk = prec.all { it is ActionCmd.Touch }
+                for (pInfo in act.participants.values) {
+                    pInfo.canPushEarly = earlyOk
+                }
+            }
+        }
+
         return BuiltSegments(segs, finalActs, heldSeq)
-    }
-
-    private fun buildInitVisMask(topo: BoardTopology): Long {
-        var m = 0L
-        for (i in topo.blocks.indices) {
-            if (topo.covers[i].isEmpty()) m = m or (1L shl i)
-        }
-        return m
-    }
-
-    private fun remLongToSet(rem: Long): Set<Int> {
-        val s = HashSet<Int>()
-        var tmp = rem
-        while (tmp != 0L) {
-            val lsb = tmp and -tmp
-            s.add(java.lang.Long.numberOfTrailingZeros(lsb))
-            tmp = tmp xor lsb
-        }
-        return s
     }
 
     private fun isUncoveredSet(idx: Int, remSet: Set<Int>, topo: BoardTopology): Boolean {
@@ -1466,74 +1815,64 @@ class BotEngine(private val cfg: BotConfig) {
         return true
     }
 
-    private fun countDiamondTriplets(blocks: List<BlockInfo>, rem: Long, tray: List<Int>): Int {
+    private fun countDiamondTripletsBits(blocks: List<BlockInfo>, st: SupBitState): Int {
         var remD = 0
         for ((i, b) in blocks.withIndex()) {
-            if (b.type == 1 && (rem and (1L shl i)) == 0L) remD++
+            if (b.type == 1 && !st.rem.get(i)) remD++
         }
-        val trayD = tray.count { idx -> idx >= 0 && idx in blocks.indices && blocks[idx].type == 1 }
+        val trayD = st.tray.count { idx -> idx >= 0 && idx in blocks.indices && blocks[idx].type == 1 }
         return (remD + trayD) / 3
     }
 
-    private fun countTypeAvailable(blocks: List<BlockInfo>?, rem: Long, tray: List<Int>, tVal: Int): Int {
-        if (blocks == null) return 0
-        var c = tray.count { idx -> idx >= 0 && idx in blocks.indices && blocks[idx].type == tVal }
+    private fun countTypeAvailableBits(blocks: List<BlockInfo>?, st: SupBitState?, tVal: Int): Int {
+        if (blocks == null || st == null) return 0
+        var c = st.tray.count { idx -> idx >= 0 && idx in blocks.indices && blocks[idx].type == tVal }
         for ((i, b) in blocks.withIndex()) {
-            if (b.type == tVal && (rem and (1L shl i)) == 0L) c++
+            if (b.type == tVal && !st.rem.get(i)) c++
         }
         return c
     }
 
-    private fun pickSupporterHtType(blocks: List<BlockInfo>, rem: Long, vis: Long, preferred: Int): Int {
-        var tmp = vis
-        val visNon1 = HashSet<Int>()
-        val visAll = HashSet<Int>()
-        while (tmp != 0L) {
-            val lsb = tmp and -tmp
-            val bi = java.lang.Long.numberOfTrailingZeros(lsb)
-            if (bi in blocks.indices) {
-                val bt = blocks[bi].type
-                visAll.add(bt)
-                if (bt != 1) visNon1.add(bt)
-            }
-            tmp = tmp xor lsb
-        }
-        if (preferred in visAll) return preferred
-        if (visNon1.isNotEmpty()) return visNon1.first()
-        if (visAll.isNotEmpty()) return visAll.first()
-        return blocks.firstOrNull { (rem and (1L shl it.idx)) == 0L && it.type != 1 }?.type ?: preferred
-    }
-
     private fun hunt1x(
         targetType: Int,
-        sup1Blocks: List<BlockInfo>?, sup1Topo: BoardTopology?, s1Rem: Long, s1Tray: List<Int>, s1Banked: Int,
-        sup2Blocks: List<BlockInfo>?, sup2Topo: BoardTopology?, s2Rem: Long, s2Tray: List<Int>, s2Banked: Int,
+        sup1Blocks: List<BlockInfo>?, sup1Topo: BoardTopology?, s1State: SupBitState?,
+        sup2Blocks: List<BlockInfo>?, sup2Topo: BoardTopology?, s2State: SupBitState?,
         lastOwner: String?
     ): Hunt1Result? {
-        val prefer2 = lastOwner == "SUPPORTER1" && sup2Blocks != null && sup2Topo != null
+        val prefer2 = lastOwner == "SUPPORTER1" && sup2Blocks != null && sup2Topo != null && s2State != null
         val order = if (prefer2) {
             listOf(
-                Triple("SUPPORTER2", cfg.sup2Uid, Pair(sup2Blocks!!, sup2Topo!!)),
-                Triple("SUPPORTER1", cfg.sup1Uid, if (sup1Blocks != null && sup1Topo != null) Pair(sup1Blocks, sup1Topo) else null)
+                Triple("SUPPORTER2", cfg.sup2Uid, Triple(sup2Blocks, sup2Topo, s2State)),
+                Triple("SUPPORTER1", cfg.sup1Uid, Triple(sup1Blocks, sup1Topo, s1State))
             )
         } else {
             listOf(
-                Triple("SUPPORTER1", cfg.sup1Uid, if (sup1Blocks != null && sup1Topo != null) Pair(sup1Blocks, sup1Topo) else null),
-                Triple("SUPPORTER2", cfg.sup2Uid, if (sup2Blocks != null && sup2Topo != null) Pair(sup2Blocks, sup2Topo) else null)
+                Triple("SUPPORTER1", cfg.sup1Uid, Triple(sup1Blocks, sup1Topo, s1State)),
+                Triple("SUPPORTER2", cfg.sup2Uid, Triple(sup2Blocks, sup2Topo, s2State))
             )
         }
-        for ((role, uid, pair) in order) {
-            if (pair == null || uid <= 0L) continue
-            val (bList, bTopo) = pair
-            val isS1 = role == "SUPPORTER1"
-            val stRem = if (isS1) s1Rem else s2Rem
-            val stTray = if (isS1) s1Tray else s2Tray
-            val stBank = if (isS1) s1Banked else s2Banked
-            val plan = BoardGraph.solveSupporterHunt(bTopo, targetType, remLongToSet(stRem), stTray, 3, 42) ?: continue
+        for ((role, uid, trio) in order) {
+            val bList = trio.first ?: continue
+            val bTopo = trio.second ?: continue
+            val st = trio.third ?: continue
+            if (uid <= 0L) continue
+            val plan = BoardGraph.solveSupporterHunt(bTopo, targetType, bitSetToSet(st.rem), st.tray, 3, 42) ?: continue
             val prep = plan.path.map { ActionCmd.Touch(bList[it].id, uid) }
-            val newRem = plan.path.fold(stRem) { acc, bi -> acc or (1L shl bi) }
-            val upd = QuadState(newRem, 0L, emptyList(), maxOf(0, stBank + 3 - 3))
-            return if (isS1) Hunt1Result(role, uid, plan.targetBlockId, prep, upd, null)
+            val newRem = st.rem.clone() as BitSet
+            val newVis = st.vis.clone() as BitSet
+            for (bi in plan.path) {
+                newRem.set(bi)
+                newVis.clear(bi)
+                for (ch in bTopo.coveredBy[bi]) {
+                    if (!newRem.get(ch)) {
+                        var unc = true
+                        for (cv in bTopo.covers[ch]) if (!newRem.get(cv)) { unc = false; break }
+                        if (unc) newVis.set(ch)
+                    }
+                }
+            }
+            val upd = SupBitState(newRem, newVis, emptyList(), 0)
+            return if (role == "SUPPORTER1") Hunt1Result(role, uid, plan.targetBlockId, prep, upd, null)
             else Hunt1Result(role, uid, plan.targetBlockId, prep, null, upd)
         }
         return null
@@ -1541,27 +1880,26 @@ class BotEngine(private val cfg: BotConfig) {
 
     private fun hunt2x(
         targetType: Int,
-        sup1Blocks: List<BlockInfo>?, sup1Topo: BoardTopology?, s1Rem: Long, s1Tray: List<Int>, s1Banked: Int,
-        sup2Blocks: List<BlockInfo>?, sup2Topo: BoardTopology?, s2Rem: Long, s2Tray: List<Int>, s2Banked: Int,
+        sup1Blocks: List<BlockInfo>?, sup1Topo: BoardTopology?, s1State: SupBitState?,
+        sup2Blocks: List<BlockInfo>?, sup2Topo: BoardTopology?, s2State: SupBitState?,
         lastOwner: String?
     ): Hunt2Result? {
-        val hA = hunt1x(targetType, sup1Blocks, sup1Topo, s1Rem, s1Tray, s1Banked, sup2Blocks, sup2Topo, s2Rem, s2Tray, s2Banked, lastOwner) ?: return null
-        val nS1Rem = hA.updS1?.first ?: s1Rem
-        val nS2Rem = hA.updS2?.first ?: s2Rem
-        val hB = hunt1x(targetType, sup1Blocks, sup1Topo, nS1Rem, s1Tray, s1Banked, sup2Blocks, sup2Topo, nS2Rem, s2Tray, s2Banked, hA.role) ?: return null
-        val finalS1 = hB.updS1 ?: hA.updS1
-        val finalS2 = hB.updS2 ?: hA.updS2
+        val hA = hunt1x(targetType, sup1Blocks, sup1Topo, s1State, sup2Blocks, sup2Topo, s2State, lastOwner) ?: return null
+        val midS1 = hA.updS1 ?: s1State
+        val midS2 = hA.updS2 ?: s2State
+        val hB = hunt1x(targetType, sup1Blocks, sup1Topo, midS1, sup2Blocks, sup2Topo, midS2, hA.role) ?: return null
+        val finalS1 = hB.updS1 ?: midS1
+        val finalS2 = hB.updS2 ?: midS2
         return Hunt2Result(hA.role, hA.uid, hA.bid, hA.prep, hB.role, hB.uid, hB.bid, hB.prep, finalS1, finalS2)
     }
 
-    private suspend fun executeLeaderStage2Coordinated(
-        ws: WsSession,
-        mCtx: MatchContext,
-        onStatusUpdate: (String) -> Unit
-    ) {
+    // ==========================================================================
+    // 3. COORDINATED LOCKSTEP STAGE 2 EXECUTION + RETRY + MID-BURST 45s GUARD
+    // ==========================================================================
+    private suspend fun executeLeaderStage2Coordinated(ws: WsSession, mCtx: MatchContext) {
         if (!mCtx.leaderPrefixDone) {
             if (mCtx.leaderPrefixRem.isNotEmpty()) {
-                val out = fireBurstAndTrack(ws, mCtx.leaderPrefixRem, mCtx, isPreset = false)
+                val out = fireBurstAndTrack(ws, mCtx.leaderPrefixRem, mCtx, isPreset = false, trackProgress = true)
                 if (out is BurstOutcome.Dropped) {
                     mCtx.leaderPrefixRem = out.remaining
                     throw IOException("Drop in leader prefix")
@@ -1588,7 +1926,7 @@ class BotEngine(private val cfg: BotConfig) {
                 val doneMap = mCtx.supDoneEvents.getOrNull(j - 1) ?: emptyMap()
 
                 if (act?.kind == "LEADER_HT" && barrierCmd != null) {
-                    val outB = fireBurstAndTrack(ws, listOf(barrierCmd), mCtx, isPreset = false)
+                    val outB = fireBurstAndTrack(ws, listOf(barrierCmd), mCtx, isPreset = false, trackProgress = true)
                     if (outB is BurstOutcome.Dropped) throw IOException("Drop on Leader HT barrier")
                     mCtx.leaderReadyEvents.getOrNull(j - 1)?.complete(true)
                     for (ev in doneMap.values) awaitEventWithPropGuard(ev, ws, mCtx)
@@ -1603,7 +1941,7 @@ class BotEngine(private val cfg: BotConfig) {
                         mCtx.leaderAckEvents.getOrNull(j - 1)?.complete(true)
                         mCtx.leaderSegRem = seg.drop(1)
                     } else if (barrierCmd != null) {
-                        val outB = fireBurstAndTrack(ws, listOf(barrierCmd), mCtx, isPreset = false)
+                        val outB = fireBurstAndTrack(ws, listOf(barrierCmd), mCtx, isPreset = false, trackProgress = true)
                         if (outB is BurstOutcome.Dropped) throw IOException("Drop on Leader barrier")
                         mCtx.leaderBarrierDone = true
                         mCtx.leaderAckEvents.getOrNull(j - 1)?.complete(true)
@@ -1615,7 +1953,7 @@ class BotEngine(private val cfg: BotConfig) {
             }
 
             if (mCtx.leaderSegRem.isNotEmpty()) {
-                val out = fireBurstAndTrack(ws, mCtx.leaderSegRem, mCtx, isPreset = false)
+                val out = fireBurstAndTrack(ws, mCtx.leaderSegRem, mCtx, isPreset = false, trackProgress = true)
                 if (out is BurstOutcome.Dropped) {
                     mCtx.leaderSegRem = out.remaining
                     throw IOException("Drop in Leader segment $j")
@@ -1628,14 +1966,10 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         mCtx.leaderDone = true
-        handlePostStage2Hammer(ws, mCtx, onStatusUpdate)
+        handlePostStage2Hammer(ws, mCtx)
     }
 
-    private suspend fun executeSupporterActions(
-        ws: WsSession,
-        role: String,
-        mCtx: MatchContext
-    ) {
+    private suspend fun executeSupporterActions(ws: WsSession, role: String, mCtx: MatchContext) {
         if (mCtx.supWaitForPrefix && !mCtx.prefixDone) {
             mCtx.prefixDoneEvent.await()
         }
@@ -1653,7 +1987,7 @@ class BotEngine(private val cfg: BotConfig) {
                     if (!prefSet.contains(idx)) {
                         val remList = mCtx.supPreRem[role] ?: pSpec.preSeq
                         if (remList.isNotEmpty()) {
-                            val out = fireBurstAndTrack(ws, remList, mCtx, isPreset = false)
+                            val out = fireBurstAndTrack(ws, remList, mCtx, isPreset = false, trackProgress = false)
                             if (out is BurstOutcome.Dropped) {
                                 mCtx.supPreRem[role] = out.remaining
                                 throw IOException("Drop in $role pre-run")
@@ -1673,7 +2007,7 @@ class BotEngine(private val cfg: BotConfig) {
                         mCtx.supDoneEvents.getOrNull(idx)?.get(waitOwn)?.await()
                     }
                     val bRem = mCtx.supBarrierRem[role] ?: pSpec.barrierCmds
-                    val outB = fireBurstAndTrack(ws, bRem, mCtx, isPreset = false)
+                    val outB = fireBurstAndTrack(ws, bRem, mCtx, isPreset = false, trackProgress = false)
                     if (outB is BurstOutcome.Dropped) {
                         mCtx.supBarrierRem[role] = outB.remaining
                         throw IOException("Drop in $role barrier")
@@ -1688,7 +2022,7 @@ class BotEngine(private val cfg: BotConfig) {
                     if (ak.kind == "COOP_HT" || ak.kind == "LEADER_HT") break
                     val pk = ak.participants[role] ?: continue
                     if (!prefSet.contains(k) && pk.preSeq.isNotEmpty()) {
-                        val outLa = fireBurstAndTrack(ws, pk.preSeq.toList(), mCtx, isPreset = false)
+                        val outLa = fireBurstAndTrack(ws, pk.preSeq.toList(), mCtx, isPreset = false, trackProgress = false)
                         if (outLa is BurstOutcome.Dropped) {
                             pk.preSeq.clear()
                             pk.preSeq.addAll(outLa.remaining.filterIsInstance<ActionCmd.Touch>())
@@ -1727,7 +2061,8 @@ class BotEngine(private val cfg: BotConfig) {
         ws: WsSession,
         sequence: List<ActionCmd>,
         mCtx: MatchContext,
-        isPreset: Boolean
+        isPreset: Boolean,
+        trackProgress: Boolean
     ): BurstOutcome {
         val paceMs = 58.0
         var nextAt = NtpClock.trueUtcMs()
@@ -1738,7 +2073,7 @@ class BotEngine(private val cfg: BotConfig) {
                 return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
             }
 
-            if (!isPreset && mCtx.startMs > 0L && !mCtx.propFired && cmdItem !is ActionCmd.Prop) {
+            if (!isPreset && ws.cred.role == "LEADER" && mCtx.startMs > 0L && !mCtx.propFired && cmdItem !is ActionCmd.Prop) {
                 val sendMs = computeHammerSendMs(mCtx, mCtx.rttSec)
                 if (sendMs != null && NtpClock.trueUtcMs() >= sendMs) {
                     fire45sDualTrigger(ws, mCtx, includeHeld = false)
@@ -1763,6 +2098,24 @@ class BotEngine(private val cfg: BotConfig) {
                         if (consecDead >= 3) break
                     } else {
                         consecDead = 0
+                        if (trackProgress && mCtx.uiTotal > 0) {
+                            mCtx.uiCleared = (mCtx.uiCleared + 1).coerceAtMost(mCtx.uiTotal)
+                            val pct = ((mCtx.uiCleared * 100) / mCtx.uiTotal).coerceIn(0, 100)
+                            BotLogBus.updateProgress(
+                                stageBadge = mCtx.uiStageBadge,
+                                headline = mCtx.uiStageTitle,
+                                detail = "Clearing ${mCtx.uiStageTitle} (${mCtx.uiCleared}/${mCtx.uiTotal})",
+                                clearedBlocks = mCtx.uiCleared,
+                                totalBlocks = mCtx.uiTotal,
+                                percent = pct
+                            )
+                            pushNotificationUpdate(
+                                "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} blocks ($pct%)",
+                                mCtx.uiCleared,
+                                mCtx.uiTotal,
+                                force = false
+                            )
+                        }
                     }
                 }
                 is ActionCmd.WhPush -> {
@@ -1801,10 +2154,9 @@ class BotEngine(private val cfg: BotConfig) {
                             val resp = ws.sendRawCmd("CMD_CHOOSE_HOT_TIME_BLOCK", p, 1600L)
                             if (resp?.optInt("code", -1) == 200) {
                                 accepted = true
-                                BotLogBus.log("HOT TIME (21) ACCEPTED -> Type $htType")
                                 break
                             }
-                            delay(100L)
+                            delay(95L)
                         }
                         if (accepted) break
                     }
@@ -1832,12 +2184,26 @@ class BotEngine(private val cfg: BotConfig) {
     ): Boolean {
         var attempt = 0
         var hadTimeout = false
+        var timeoutStreak = 0
+        val sentPids = HashSet<Int>()
+
         while (attempt < maxAttempts) {
+            if (sentPids.any { ws.lateAckPids.contains(it) }) return true
             if (!ws.isConnected) return false
             attempt++
             val t0 = NtpClock.trueUtcMs()
-            val resp = ws.sendRawCmd(cmdName, param, 1600L)
+            val (pid, json) = ws.buildRawPacket(cmdName, param)
+            sentPids.add(pid)
+            val def = ws.registerPendingOnly(pid)
+            if (!ws.sendRawJsonNow(json)) {
+                ws.cancelPending(pid)
+                return false
+            }
+            val resp = withTimeoutOrNull(1600L) { def.await() }
+            ws.cancelPending(pid)
+
             if (resp != null) {
+                timeoutStreak = 0
                 val sc = resp.optInt("code", -1)
                 if (sc == 200) {
                     if (attempt == 1) {
@@ -1852,25 +2218,26 @@ class BotEngine(private val cfg: BotConfig) {
                 if (hadTimeout && sc == 500) return true
             } else {
                 hadTimeout = true
-                if (!ws.isConnected) return false
+                timeoutStreak++
+                if (sentPids.any { ws.lateAckPids.contains(it) }) return true
+                if (timeoutStreak >= 3) {
+                    ws.close()
+                    return false
+                }
             }
             delay(retryDelayMs)
         }
         return false
     }
 
-    private suspend fun fire45sDualTrigger(
-        ws: WsSession,
-        mCtx: MatchContext,
-        includeHeld: Boolean
-    ) {
+    private suspend fun fire45sDualTrigger(ws: WsSession, mCtx: MatchContext, includeHeld: Boolean) {
         mCtx.propFired = true
         val propCmd = listOf(ActionCmd.Prop("4-${mCtx.leaderUid}", mCtx.leaderUid))
         val hSeq = mCtx.heldSeq
         if (includeHeld && hSeq != null && hSeq.isNotEmpty() && !mCtx.heldFired) {
             mCtx.heldFired = true
-            val d1 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false) }
-            val d2 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false) }
+            val d1 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false, trackProgress = true) }
+            val d2 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false, trackProgress = false) }
             val r1 = d1.await()
             d2.await()
             if (r1 is BurstOutcome.Dropped) {
@@ -1879,31 +2246,34 @@ class BotEngine(private val cfg: BotConfig) {
                 throw IOException("Drop on held tile at 45s")
             }
         } else {
-            fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false)
+            fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false, trackProgress = false)
         }
     }
 
-    private suspend fun handlePostStage2Hammer(
-        ws: WsSession,
-        mCtx: MatchContext,
-        onStatusUpdate: (String) -> Unit
-    ) {
-        if (mCtx.startMs <= 0L) return
-        val sendMs = computeHammerSendMs(mCtx, mCtx.rttSec) ?: return
-        val nowMs = NtpClock.trueUtcMs()
-        val elapsedS = (nowMs - mCtx.startMs) / 1000.0
-        val waitS = maxOf(0.0, (sendMs - nowMs) / 1000.0)
-        val hSeq = mCtx.heldSeq
+    // ==========================================================================
+    // 4. EXACT ZERO-JITTER 45.22s DUAL-FIRE + SILENT AUTO-CALIBRATION + AUTO-STOP
+    // ==========================================================================
+    private suspend fun handlePostStage2Hammer(ws: WsSession, mCtx: MatchContext) {
+        if (mCtx.startMs <= 0L) {
+            finishMatchAndAutoStop(mCtx)
+            return
+        }
+        val sendMs = computeHammerSendMs(mCtx, mCtx.rttSec)
+        if (sendMs == null) {
+            finishMatchAndAutoStop(mCtx)
+            return
+        }
 
-        BotLogBus.log(
-            String.format(
-                Locale.US,
-                "Elapsed=%.3fs | RTT=%.0fms | Target=+%.3fs (wait %.3fs)%s",
-                elapsedS, mCtx.rttSec * 1000.0, mCtx.lastTargetOffMs / 1000.0, waitS,
-                if (hSeq != null && !mCtx.heldFired) " + Held" else ""
-            )
+        val hSeq = mCtx.heldSeq
+        val heldCleared = if (mCtx.uiTotal > 0) (mCtx.uiTotal - 1).coerceAtLeast(mCtx.uiCleared) else mCtx.uiCleared
+        BotLogBus.updateProgress(
+            stageBadge = "FINISHING",
+            headline = "Holding for Finish",
+            detail = "Timing exact 45s completion...",
+            clearedBlocks = heldCleared,
+            totalBlocks = mCtx.uiTotal
         )
-        onStatusUpdate("RID ${mCtx.rid} | Holding 45s...")
+        pushNotificationUpdate("Holding for 45s finish...", heldCleared, mCtx.uiTotal, force = true)
 
         if (!mCtx.propFired) {
             var wsFresh: WsSession? = null
@@ -1913,10 +2283,20 @@ class BotEngine(private val cfg: BotConfig) {
                 val preWakeMs = (computeHammerSendMs(mCtx, mCtx.rttSec) ?: sendMs) - 2100.0
                 while (running.get() && NtpClock.trueUtcMs() < preWakeMs) {
                     val left = (preWakeMs - NtpClock.trueUtcMs()).toLong()
+                    val elapsedS = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceAtLeast(0.0)
+                    val holdTxt = String.format(Locale.US, "Hold • %.1fs / 45s", elapsedS)
+                    BotLogBus.updateProgress(
+                        stageBadge = "FINISHING",
+                        headline = holdTxt,
+                        detail = "Timing exact 45s completion...",
+                        clearedBlocks = heldCleared,
+                        totalBlocks = mCtx.uiTotal
+                    )
+                    pushNotificationUpdate(holdTxt, heldCleared, mCtx.uiTotal, force = false)
                     delay(left.coerceAtMost(250L).coerceAtLeast(5L))
                 }
 
-                if (((computeHammerSendMs(mCtx, mCtx.rttSec) ?: sendMs) - NtpClock.trueUtcMs()) > 900.0) {
+                if (cfg.verifyEvent4FreshWs && ((computeHammerSendMs(mCtx, mCtx.rttSec) ?: sendMs) - NtpClock.trueUtcMs()) > 900.0) {
                     mCtx.pauseOldHb = true
                     val fs = WsSession(AccountCred("FRESH", mCtx.leaderUid, mCtx.leaderSecret), cfg.wsUrl, httpClient)
                     fs.rid = mCtx.rid
@@ -1936,8 +2316,11 @@ class BotEngine(private val cfg: BotConfig) {
                     }
                 }
 
-                val warmRtt = activeWs.measureWarmRttMs(mCtx.rttSec * 1000.0) / 1000.0
-                val finalSendMs = computeHammerSendMs(mCtx, warmRtt) ?: sendMs
+                val warmRttMs = activeWs.measureWarmRttMs(mCtx.rttSec * 1000.0)
+                val warmRttSec = warmRttMs / 1000.0
+                mCtx.rttSec = warmRttSec
+
+                val finalSendMs = computeHammerSendMs(mCtx, warmRttSec) ?: sendMs
                 val preSerMs = finalSendMs - 400.0
                 while (running.get() && NtpClock.trueUtcMs() < preSerMs) {
                     val left = (preSerMs - NtpClock.trueUtcMs()).toLong()
@@ -1952,9 +2335,10 @@ class BotEngine(private val cfg: BotConfig) {
                     "CMD_USE_PROP",
                     JSONObject().put("prop_id", "4-${mCtx.leaderUid}").put("rid", mCtx.rid).put("uid", mCtx.leaderUid)
                 )
-                val propDef = activeWs.sendPrebuiltWithTracker(propPid, propJson)
+                val propDef = activeWs.registerPendingOnly(propPid)
 
                 var heldPid: Int? = null
+                var heldJson: String? = null
                 var heldDef: CompletableDeferred<JSONObject>? = null
                 if (usePreHeld) {
                     val firstH = hSeq!![0]
@@ -1971,9 +2355,11 @@ class BotEngine(private val cfg: BotConfig) {
                         )
                     }
                     heldPid = pairH.first
-                    heldDef = activeWs.sendPrebuiltWithTracker(pairH.first, pairH.second)
+                    heldJson = pairH.second
+                    heldDef = activeWs.registerPendingOnly(pairH.first)
                 }
 
+                // Exact coarse -> fine -> sub-ms spin-wait before sending ONCE!
                 while (running.get()) {
                     val rem = finalSendMs - NtpClock.trueUtcMs()
                     if (rem <= 0.0) break
@@ -1984,72 +2370,67 @@ class BotEngine(private val cfg: BotConfig) {
                     }
                 }
 
+                if (!running.get()) {
+                    activeWs.cancelPending(propPid)
+                    if (heldPid != null) activeWs.cancelPending(heldPid)
+                    return
+                }
+
                 mCtx.propFired = true
                 if (usePreHeld) mCtx.heldFired = true
-                val fireMs = NtpClock.trueUtcMs()
 
-                val sock = activeWs.ws
-                if (sock != null && activeWs.isConnected) {
-                    if (usePreHeld) {
-                        val firstH = hSeq!![0]
-                        val pairH = if (firstH is ActionCmd.Touch) {
-                            activeWs.buildRawPacket(
-                                "CMD_TOUCH_BLOCK",
-                                JSONObject().put("block_id", firstH.blockId).put("block_state", 0).put("rid", mCtx.rid).put("uid", firstH.uid)
-                            )
-                        } else {
-                            val hp = firstH as ActionCmd.WhPull
-                            activeWs.buildRawPacket(
-                                "CMD_USE_COMMON_BLOCK",
-                                JSONObject().put("id", hp.blockId).put("type", 0).put("rid", mCtx.rid).put("uid", hp.uid)
-                            )
-                        }
-                        sock.send(pairH.second)
-                    }
-                    sock.send(propJson)
+                var sendOk = true
+                if (usePreHeld && heldJson != null) {
+                    if (!activeWs.sendRawJsonNow(heldJson)) sendOk = false
                 }
+                if (!activeWs.sendRawJsonNow(propJson)) sendOk = false
 
-                val estHitS = (fireMs + warmRtt * 500.0 + mCtx.serverAheadMs - mCtx.startMs) / 1000.0
-                BotLogBus.log(
-                    String.format(
-                        Locale.US,
-                        "DUAL-FIRE [%s] Sent +%.3fs | RTT=%.0fms | Est hit +%.3fs (Tgt +%.3fs)",
-                        if (wsFresh != null) "FRESH-WS" else "MAIN-WS",
-                        (fireMs - mCtx.startMs) / 1000.0, warmRtt * 1000.0, estHitS, mCtx.lastTargetOffMs / 1000.0
-                    )
-                )
+                if (!sendOk) {
+                    activeWs.cancelPending(propPid)
+                    if (heldPid != null) {
+                        activeWs.cancelPending(heldPid)
+                        mCtx.heldFired = false
+                    }
+                    throw IOException("Socket drop on 45s dual-fire")
+                }
 
                 val hResp = if (heldDef != null) withTimeoutOrNull(1600L) { heldDef.await() } else null
-                val pResp = withTimeoutOrNull(1200L) { propDef?.await() }
-                val hCode = hResp?.optInt("code", -1) ?: if (heldPid in activeWs.lateAckPids) 200 else -1
-                val pCode = pResp?.optInt("code", -1) ?: -1
+                if (heldPid != null) activeWs.cancelPending(heldPid)
+                withTimeoutOrNull(1200L) { propDef.await() }
+                activeWs.cancelPending(propPid)
 
+                val hCode = hResp?.optInt("code", -1) ?: if (heldPid != null && activeWs.lateAckPids.contains(heldPid)) 200 else -1
                 if (usePreHeld && hCode != 200 && hSeq != null) {
-                    fireBurstAndTrack(activeWs, hSeq, mCtx, isPreset = false)
+                    val rRetry = fireBurstAndTrack(activeWs, hSeq, mCtx, isPreset = false, trackProgress = false)
+                    if (rRetry is BurstOutcome.Dropped) {
+                        mCtx.heldSeq = rRetry.remaining
+                        mCtx.heldFired = false
+                        throw IOException("Socket drop retrying held tile")
+                    }
                 } else if (usePreHeld && hSeq != null && hSeq.size > 1) {
-                    fireBurstAndTrack(activeWs, hSeq.drop(1), mCtx, isPreset = false)
+                    val rTail = fireBurstAndTrack(activeWs, hSeq.drop(1), mCtx, isPreset = false, trackProgress = false)
+                    if (rTail is BurstOutcome.Dropped) {
+                        mCtx.heldSeq = rTail.remaining
+                        mCtx.heldFired = false
+                        throw IOException("Socket drop on held tail")
+                    }
                 }
 
-                val ev4 = withTimeoutOrNull(if (wsFresh != null) 8000L else 800L) {
+                // Silent Event 4 auto-calibration (never printed to UI activity log!)
+                val ev4 = withTimeoutOrNull(if (wsFresh != null) 2200L else 600L) {
                     activeWs.event4Channel.receive()
                 }
                 if (ev4 != null) {
                     val em = extractMsgDict(ev4)
                     val pt = em.optInt("passed_time", -1)
-                    val isWin = em.optBoolean("is_win", false)
                     val tgtSec = cfg.targetDisplaySec
-                    BotLogBus.log("EVENT 4 | passed_time=${pt}s | is_win=$isWin | Held=$hCode Prop=$pCode")
-                    onStatusUpdate("Last: ${pt}s | Waiting...")
                     if (pt == tgtSec + 1) {
-                        if (mCtx.roomMode == "SOLO") soloCalMs = (soloCalMs - 140.0).coerceIn(-380.0, 380.0)
-                        else trioCalMs = (trioCalMs - 120.0).coerceIn(-380.0, 380.0)
+                        if (mCtx.roomMode == "SOLO") sessionSoloCalMs = (sessionSoloCalMs - 140.0).coerceIn(-380.0, 380.0)
+                        else sessionTrioCalMs = (sessionTrioCalMs - 120.0).coerceIn(-380.0, 380.0)
                     } else if (pt == tgtSec - 1) {
-                        if (mCtx.roomMode == "SOLO") soloCalMs = (soloCalMs + 140.0).coerceIn(-380.0, 380.0)
-                        else trioCalMs = (trioCalMs + 120.0).coerceIn(-380.0, 380.0)
+                        if (mCtx.roomMode == "SOLO") sessionSoloCalMs = (sessionSoloCalMs + 140.0).coerceIn(-380.0, 380.0)
+                        else sessionTrioCalMs = (sessionTrioCalMs + 120.0).coerceIn(-380.0, 380.0)
                     }
-                } else {
-                    BotLogBus.log("Finish ACKs: Held=$hCode | Prop=$pCode")
-                    onStatusUpdate("Finished RID ${mCtx.rid} | Waiting...")
                 }
             } finally {
                 freshHb?.cancel()
@@ -2058,13 +2439,41 @@ class BotEngine(private val cfg: BotConfig) {
             }
         } else if (hSeq != null && !mCtx.heldFired) {
             mCtx.heldFired = true
-            val out = fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false)
+            val out = fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false, trackProgress = true)
             if (out is BurstOutcome.Dropped) {
                 mCtx.heldSeq = out.remaining
                 mCtx.heldFired = false
                 throw IOException("Drop on trailing held tile")
             }
         }
+
+        finishMatchAndAutoStop(mCtx)
     }
-}
+
+    private fun finishMatchAndAutoStop(mCtx: MatchContext) {
+        val total = mCtx.uiTotal
+        val wins = BotLogBus.incrementSessionWins()
+        val summary = if (total > 0) {
+            "Stage 2 Complete ($total/$total blocks) • Auto-stopped"
+        } else {
+            "Stage 2 Complete • Auto-stopped"
+        }
+        BotLogBus.updateProgress(
+            stageBadge = "COMPLETE",
+            headline = "Match Complete ✓",
+            detail = "Stage 2 finished • Auto-stopped cleanly",
+            clearedBlocks = total,
+            totalBlocks = total,
+            percent = 100,
+            isCompleted = true,
+            sessionWins = wins
+        )
+        if (total > 0) {
+            BotLogBus.log("Stage 2 Complete ✓ ($total/$total blocks)")
+        } else {
+            BotLogBus.log("Stage 2 Complete ✓")
+        }
+        BotLogBus.log("Match Complete — Auto-stopped ✓")
+        triggerAutoStopAfterCompletion(summary)
+    }
 }

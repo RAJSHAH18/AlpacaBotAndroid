@@ -10,6 +10,18 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <queries>
+        <package android:name="com.wejoy.weplay" />
+        <package android:name="com.wejoy.weplay.ar" />
+        <package android:name="com.wejoy.weplay.in" />
+        <package android:name="com.wejoy.weplay.us" />
+        <package android:name="com.wejoy.weplay.global" />
+        <package android:name="com.wejoy.weplay.sea" />
+        <package android:name="com.wejoy.weplay.tw" />
+        <package android:name="com.wejoy.weplay.id" />
+        <package android:name="com.wejoy.weplay.vn" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher_brand"
@@ -39,6 +51,24 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Standalone background WebSocket solver session" />
+        </service>
+
+        <service
+            android:name=".WePlayCaptureVpnService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="One-time local WePlay WebSocket credential setup capture" />
         </service>
 
     </application>

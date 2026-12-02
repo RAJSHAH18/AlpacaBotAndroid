@@ -1,9 +1,11 @@
 package com.alpaca.bot
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -19,6 +21,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -54,6 +57,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabSolo: TextView
     private lateinit var tabTrio: TextView
 
+    private lateinit var cardFirstTimeSetup: LinearLayout
+    private lateinit var btnAutoCapture: TextView
+    private lateinit var btnManualSetup: TextView
+    private lateinit var llCaptureListening: LinearLayout
+    private lateinit var tvCaptureStatus: TextView
+    private lateinit var btnOpenWePlay: TextView
+    private lateinit var btnCancelCapture: TextView
+
     private lateinit var rowAccountsHeader: LinearLayout
     private lateinit var tvSavedBadge: TextView
     private lateinit var tvAccountToggle: TextView
@@ -75,6 +86,16 @@ class MainActivity : AppCompatActivity() {
     private var accountsExpanded: Boolean = true
     private var secretsMasked: Boolean = false
     private var isBindingUi: Boolean = false
+
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            startWePlayCaptureService()
+        } else {
+            Toast.makeText(this, "VPN permission is needed for one-time WePlay auto-setup", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +122,14 @@ class MainActivity : AppCompatActivity() {
         tabSolo = findViewById(R.id.tabSolo)
         tabTrio = findViewById(R.id.tabTrio)
 
+        cardFirstTimeSetup = findViewById(R.id.cardFirstTimeSetup)
+        btnAutoCapture = findViewById(R.id.btnAutoCapture)
+        btnManualSetup = findViewById(R.id.btnManualSetup)
+        llCaptureListening = findViewById(R.id.llCaptureListening)
+        tvCaptureStatus = findViewById(R.id.tvCaptureStatus)
+        btnOpenWePlay = findViewById(R.id.btnOpenWePlay)
+        btnCancelCapture = findViewById(R.id.btnCancelCapture)
+
         rowAccountsHeader = findViewById(R.id.rowAccountsHeader)
         tvSavedBadge = findViewById(R.id.tvSavedBadge)
         tvAccountToggle = findViewById(R.id.tvAccountToggle)
@@ -126,11 +155,24 @@ class MainActivity : AppCompatActivity() {
         tabSolo.setOnClickListener {
             applyModeSelection(false)
             autoSaveCurrentInputs()
+            updateOneTimeSetupVisibility()
         }
         tabTrio.setOnClickListener {
+            stopWePlayCaptureService()
             applyModeSelection(true)
             autoSaveCurrentInputs()
+            updateOneTimeSetupVisibility()
         }
+
+        btnAutoCapture.setOnClickListener { requestOneTimeAutoCapture() }
+        btnManualSetup.setOnClickListener {
+            stopWePlayCaptureService()
+            accountsExpanded = true
+            updateAccountsVisibility()
+            etLeaderUid.requestFocus()
+        }
+        btnOpenWePlay.setOnClickListener { launchWePlayApp() }
+        btnCancelCapture.setOnClickListener { stopWePlayCaptureService() }
 
         rowAccountsHeader.setOnClickListener {
             accountsExpanded = !accountsExpanded
@@ -147,6 +189,7 @@ class MainActivity : AppCompatActivity() {
                 BotEngineController.stop(this, preserveCompleted = false)
             } else {
                 val cfg = readValidatedConfigFromUi() ?: return@setOnClickListener
+                stopWePlayCaptureService()
                 cfg.save(this)
                 accountsExpanded = false
                 updateAccountsVisibility()
@@ -162,12 +205,71 @@ class MainActivity : AppCompatActivity() {
         observeEngineState()
     }
 
+    private fun hasSoloCredentials(): Boolean {
+        val uid = etLeaderUid.text.toString().trim().toLongOrNull() ?: 0L
+        val sec = etLeaderSecret.text.toString().trim()
+        return uid > 0L && sec.isNotEmpty()
+    }
+
+    private fun updateOneTimeSetupVisibility() {
+        val showSetup = !isTrioSelected && !hasSoloCredentials()
+        cardFirstTimeSetup.visibility = if (showSetup) View.VISIBLE else View.GONE
+    }
+
+    private fun requestOneTimeAutoCapture() {
+        if (isTrioSelected || hasSoloCredentials()) return
+        if (CaptureStateBus.state.value is CaptureUiState.Listening) {
+            launchWePlayApp()
+            return
+        }
+        val prepIntent = VpnService.prepare(this)
+        if (prepIntent != null) {
+            vpnPermissionLauncher.launch(prepIntent)
+        } else {
+            startWePlayCaptureService()
+        }
+    }
+
+    private fun startWePlayCaptureService() {
+        val intent = Intent(this, WePlayCaptureVpnService::class.java).apply {
+            action = WePlayCaptureVpnService.ACTION_START_CAPTURE
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun stopWePlayCaptureService() {
+        if (CaptureStateBus.state.value !is CaptureUiState.Listening) return
+        val intent = Intent(this, WePlayCaptureVpnService::class.java).apply {
+            action = WePlayCaptureVpnService.ACTION_STOP_CAPTURE
+        }
+        try {
+            startService(intent)
+        } catch (_: Exception) {
+            CaptureStateBus.reset()
+        }
+    }
+
+    private fun launchWePlayApp() {
+        val pkg = WePlayCaptureVpnService.findInstalledWePlayPackage(this)
+        if (pkg != null) {
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                startActivity(launch)
+                return
+            }
+        }
+        Toast.makeText(this, "Open WePlay manually and enter Crazy Alpaca once", Toast.LENGTH_LONG).show()
+    }
+
     private fun attachAutoSaveWatchers() {
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (!isBindingUi) autoSaveCurrentInputs()
+                if (!isBindingUi) {
+                    autoSaveCurrentInputs()
+                    updateOneTimeSetupVisibility()
+                }
             }
         }
         etLeaderUid.addTextChangedListener(watcher)
@@ -249,10 +351,12 @@ class MainActivity : AppCompatActivity() {
 
         val hasLeader = cfg.leaderUid > 0L && cfg.leaderSecret.isNotBlank()
         tvSavedBadge.visibility = if (hasLeader) View.VISIBLE else View.GONE
-        accountsExpanded = !hasLeader
+        // On fresh install in Solo mode, keep manual inputs tucked cleanly while One-Time Setup Card is shown
+        accountsExpanded = if (!hasLeader && !cfg.isTrioMode) false else !hasLeader
         updateAccountsVisibility()
         applySecretMasking()
         isBindingUi = false
+        updateOneTimeSetupVisibility()
     }
 
     private fun readValidatedConfigFromUi(): BotConfig? {
@@ -261,7 +365,7 @@ class MainActivity : AppCompatActivity() {
         if (leaderUid == null || leaderUid <= 0L || leaderSecret.isEmpty()) {
             accountsExpanded = true
             updateAccountsVisibility()
-            Toast.makeText(this, "Enter your Leader UID and Secret first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Use Auto-Capture or enter your Leader UID & Secret first", Toast.LENGTH_SHORT).show()
             return null
         }
 
@@ -313,6 +417,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun observeEngineState() {
+        uiScope.launch {
+            CaptureStateBus.state.collectLatest { st ->
+                when (st) {
+                    is CaptureUiState.Idle -> {
+                        llCaptureListening.visibility = View.GONE
+                        btnAutoCapture.text = "⚡ Auto-Capture"
+                    }
+                    is CaptureUiState.Listening -> {
+                        llCaptureListening.visibility = View.VISIBLE
+                        tvCaptureStatus.text = st.message
+                        tvCaptureStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_emerald))
+                        btnAutoCapture.text = "Listening..."
+                        btnOpenWePlay.visibility = View.VISIBLE
+                    }
+                    is CaptureUiState.Success -> {
+                        isBindingUi = true
+                        etLeaderUid.setText(st.uid.toString())
+                        etLeaderSecret.setText(st.secret)
+                        tvSavedBadge.visibility = View.VISIBLE
+                        accountsExpanded = false
+                        updateAccountsVisibility()
+                        isBindingUi = false
+                        llCaptureListening.visibility = View.GONE
+                        updateOneTimeSetupVisibility()
+                        tvBlockCounter.text = "Account Set ✓"
+                        tvStatusDetail.text = "Solo UID ${st.uid} saved automatically — tap Start to play!"
+                        Toast.makeText(this@MainActivity, "Solo Account Set ✓ — Ready to Play!", Toast.LENGTH_LONG).show()
+                        CaptureStateBus.reset()
+                    }
+                    is CaptureUiState.Error -> {
+                        llCaptureListening.visibility = View.VISIBLE
+                        tvCaptureStatus.text = st.message
+                        tvCaptureStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_rose))
+                        btnAutoCapture.text = "⚡ Retry Auto"
+                        btnOpenWePlay.visibility = View.GONE
+                    }
+                }
+            }
+        }
         uiScope.launch {
             BotLogBus.running.collectLatest { isRunning ->
                 if (isRunning) {
@@ -427,6 +570,18 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshBatteryChip()
+        // Sync if credentials were captured while user was inside WePlay
+        val cfg = BotConfig.load(this)
+        if (!isTrioSelected && cfg.leaderUid > 0L && cfg.leaderSecret.isNotBlank() && !hasSoloCredentials()) {
+            isBindingUi = true
+            etLeaderUid.setText(cfg.leaderUid.toString())
+            etLeaderSecret.setText(cfg.leaderSecret)
+            tvSavedBadge.visibility = View.VISIBLE
+            accountsExpanded = false
+            updateAccountsVisibility()
+            isBindingUi = false
+        }
+        updateOneTimeSetupVisibility()
     }
 
     override fun onDestroy() {

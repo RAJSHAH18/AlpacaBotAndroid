@@ -51,11 +51,19 @@ object CaptureStateBus {
     }
 }
 
+object UdpCaptureBus {
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running
+    fun setRunning(v: Boolean) { _running.value = v }
+}
+
 class WePlayCaptureVpnService : VpnService() {
 
     companion object {
         const val ACTION_START_CAPTURE = "com.alpaca.bot.ACTION_START_CAPTURE"
         const val ACTION_STOP_CAPTURE = "com.alpaca.bot.ACTION_STOP_CAPTURE"
+        const val ACTION_START_UDP_ONLY = "com.alpaca.bot.ACTION_START_UDP_ONLY"
+        const val ACTION_STOP_UDP_ONLY = "com.alpaca.bot.ACTION_STOP_UDP_ONLY"
         private const val CAPTURE_CHANNEL_ID = "alpaca_capture_channel"
         private const val CAPTURE_NOTIF_ID = 4601
 
@@ -99,6 +107,8 @@ class WePlayCaptureVpnService : VpnService() {
 
     private val svcScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = AtomicBoolean(false)
+    @Volatile private var udpOnlyMode: Boolean = false
+    private val udpFirstLogged = AtomicBoolean(false)
     private val udpCaptured = AtomicBoolean(false)
     private val crazyCaptured = AtomicBoolean(false)
     private val pktCount = AtomicInteger(0)
@@ -152,8 +162,27 @@ class WePlayCaptureVpnService : VpnService() {
                 stopCapture(resetIfNotSuccess = true)
                 return START_NOT_STICKY
             }
+            ACTION_STOP_UDP_ONLY -> {
+                BotLogBus.log("UDP Capture: Stopped by user")
+                stopCapture(resetIfNotSuccess = true)
+                return START_NOT_STICKY
+            }
+            ACTION_START_UDP_ONLY -> {
+                if (active.compareAndSet(false, true)) {
+                    udpOnlyMode = true
+                    udpFirstLogged.set(false)
+                    udpCaptured.set(false)
+                    crazyCaptured.set(false)
+                    pktCount.set(0)
+                    UdpCaptureBus.setRunning(true)
+                    startCaptureSession()
+                }
+                return START_NOT_STICKY
+            }
             ACTION_START_CAPTURE, null -> {
                 if (active.compareAndSet(false, true)) {
+                    udpOnlyMode = false
+                    udpFirstLogged.set(false)
                     udpCaptured.set(false)
                     crazyCaptured.set(false)
                     pktCount.set(0)
@@ -188,14 +217,17 @@ class WePlayCaptureVpnService : VpnService() {
         val openPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
 
         val cancelIntent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-            action = ACTION_STOP_CAPTURE
+            action = if (udpOnlyMode) ACTION_STOP_UDP_ONLY else ACTION_STOP_CAPTURE
         }
         val cancelPi = PendingIntent.getService(this, 11, cancelIntent, piFlags)
 
+        val nTitle = if (udpOnlyMode) "Alpaca Pro • UDP 11000 Capture" else "Alpaca Pro • One-Time Setup"
+        val nBody = if (udpOnlyMode) "Reopen WePlay once to grab wpdid full string" else "Open WePlay (UDP) & enter Crazy Alpaca once"
+
         return NotificationCompat.Builder(this, CAPTURE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bot_notif)
-            .setContentTitle("Alpaca Pro • One-Time Setup")
-            .setContentText("Open WePlay & enter Crazy Alpaca once to auto-save")
+            .setContentTitle(nTitle)
+            .setContentText(nBody)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(0, 0, true)
@@ -214,12 +246,14 @@ class WePlayCaptureVpnService : VpnService() {
         }
 
         val builder = Builder()
-            .setSession("Alpaca One-Time WePlay Setup")
+            .setSession(if (udpOnlyMode) "Alpaca UDP 11000 Capture" else "Alpaca One-Time WePlay Setup")
             .setMtu(1500)
             .setBlocking(true)
             .addAddress(TUN_IP_STR, 24)
-            .addRoute(TARGET_IP_STR, 32)
             .addRoute(UDP_ROUTE_NET, UDP_ROUTE_PREFIX)
+        if (!udpOnlyMode) {
+            builder.addRoute(TARGET_IP_STR, 32)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -256,8 +290,12 @@ class WePlayCaptureVpnService : VpnService() {
         tunPfd = pfd
         tunOut = FileOutputStream(pfd.fileDescriptor)
         val scopeTag = if (allowedPkgs.isNotEmpty()) allowedPkgs.joinToString(",") else "IP-only"
-        BotLogBus.log("Setup: VPN active [$scopeTag] (UDP 11000 + Crazy 14501)")
-        CaptureStateBus.set(CaptureUiState.Listening("Open WePlay (UDP) -> Enter Crazy Alpaca once..."))
+        if (udpOnlyMode) {
+            BotLogBus.log("UDP Capture: VPN active [$scopeTag] -> $UDP_ROUTE_NET/$UDP_ROUTE_PREFIX (port $UDP_TARGET_PORT). Reopen WePlay now...")
+        } else {
+            BotLogBus.log("Setup: VPN active [$scopeTag] (UDP 11000 + Crazy 14501)")
+            CaptureStateBus.set(CaptureUiState.Listening("Open WePlay (UDP) -> Enter Crazy Alpaca once..."))
+        }
 
         hintJob?.cancel()
         hintJob = svcScope.launch {
@@ -534,7 +572,10 @@ class WePlayCaptureVpnService : VpnService() {
         val payload = pkt.copyOfRange(payloadOff, payloadOff + payloadLen)
         val dstIpStr = "${dstIp[0].toInt() and 0xFF}.${dstIp[1].toInt() and 0xFF}.${dstIp[2].toInt() and 0xFF}.${dstIp[3].toInt() and 0xFF}"
 
-        // Step 1 on WePlay open: capture UDP 11000 wpdid_ + 32-hex full string and log it (keep VPN running for Crazy!)
+        if (udpFirstLogged.compareAndSet(false, true)) {
+            BotLogBus.log("UDP: traffic active -> $dstIpStr:$dstPort (${payload.size}B)")
+        }
+        // Step 1 on WePlay open: capture UDP 11000 wpdid_ + 32-hex full string and log it
         if (!udpCaptured.get() && (dstPort == UDP_TARGET_PORT || containsAscii(payload, "wpdid_"))) {
             inspectUdpWpdidPacket(dstIpStr, dstPort, payload)
         }
@@ -717,6 +758,7 @@ class WePlayCaptureVpnService : VpnService() {
             fullReadable
         }
 
+        WidgetPrefs.saveLastUdpCapture(this, hexToken, wpdidVal, fullSegment)
         BotLogBus.log("UDP CAPTURED ✓ ($dstIpStr:$dstPort | ${payload.size}B)")
         if (hexToken.isNotEmpty()) {
             BotLogBus.log("UDP Secret/Hex: $hexToken")
@@ -724,8 +766,14 @@ class WePlayCaptureVpnService : VpnService() {
         BotLogBus.log("UDP WPDID: $wpdidVal")
         BotLogBus.log("UDP Full String: $fullSegment")
 
-        // Keep VPN alive so user can now enter Crazy Alpaca for UID & Secret!
-        if (!crazyCaptured.get()) {
+        if (udpOnlyMode) {
+            BotLogBus.log("UDP Capture: Done ✓ — VPN off (Tap Copy to copy)")
+            svcScope.launch {
+                delay(550L)
+                stopCapture(resetIfNotSuccess = false)
+            }
+        } else if (!crazyCaptured.get()) {
+            // Combined First-Login mode: keep VPN alive so user now enters Crazy Alpaca for UID & Secret!
             CaptureStateBus.set(CaptureUiState.Listening("UDP Captured ✓ — Now enter Crazy Alpaca once..."))
         }
     }
@@ -827,13 +875,14 @@ class WePlayCaptureVpnService : VpnService() {
         for (k in keys) closeConn(k)
         val uKeys = udpConns.keys.toList()
         for (uk in uKeys) closeUdpConn(uk)
+        UdpCaptureBus.setRunning(false)
 
         try { tunOut?.close() } catch (_: Exception) {}
         tunOut = null
         try { tunPfd?.close() } catch (_: Exception) {}
         tunPfd = null
 
-        if (resetIfNotSuccess && !crazyCaptured.get()) {
+        if (!udpOnlyMode && resetIfNotSuccess && !crazyCaptured.get()) {
             CaptureStateBus.reset()
         }
 

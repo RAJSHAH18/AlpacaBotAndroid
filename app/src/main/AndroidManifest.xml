@@ -50,8 +50,13 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Standalone background WebSocket solver session" />
+                android:value="Standalone background WebSocket solver session and persistent floating widget" />
         </service>
+
+        <receiver
+            android:name=".WidgetRestoreReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <service
             android:name=".WePlayCaptureVpnService"
@@ -68,7 +73,7 @@
                 android:value="false" />
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="One-time local WePlay WebSocket credential setup capture" />
+                android:value="One-time local WePlay WebSocket and UDP setup capture" />
         </service>
 
     </application>

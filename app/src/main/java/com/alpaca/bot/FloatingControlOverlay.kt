@@ -49,18 +49,29 @@ object FloatingControlOverlay {
 
     val isShowing: Boolean get() = rootView != null
 
+    fun isAttached(): Boolean {
+        val v = rootView ?: return false
+        return v.isAttachedToWindow
+    }
+
     fun canDraw(ctx: Context): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
     }
 
-    fun show(ctx: Context) {
-        if (rootView != null) {
-            BotEngineController.anchorForWidget(ctx)
-            return
-        }
-        if (!canDraw(ctx)) return
-
+    fun show(ctx: Context, fromRestore: Boolean = false) {
         val appCtx = ctx.applicationContext
+        if (rootView != null) {
+            if (isAttached()) {
+                WidgetPrefs.setPinned(appCtx, true)
+                if (!fromRestore) BotEngineController.anchorForWidget(appCtx)
+                return
+            } else {
+                // View was detached by system (e.g. display transition) -> clean up and re-add!
+                hideInternalOnly()
+            }
+        }
+        if (!canDraw(appCtx)) return
+
         val windowManager = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = windowManager
 
@@ -73,35 +84,35 @@ object FloatingControlOverlay {
         val container = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
-            minimumWidth = 176.dp()
+            minimumWidth = 178.dp()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F20B1222"))
+                setColor(Color.parseColor("#F50B1222"))
                 cornerRadius = 20.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#886366F1"))
+                setStroke(2.dp(), Color.parseColor("#AA6366F1"))
             }
-            elevation = 14.dp().toFloat()
+            elevation = 16.dp().toFloat()
         }
 
-        // Top Header Row: live dot + stage label + mode pill + minimize (–) + close/remove (✕)
+        // Top Header Row: live dot + stage label + mode pill + minimize (–) + manual close (✕)
         val headerRow = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         val dot = View(appCtx).apply {
-            layoutParams = LinearLayout.LayoutParams(8.dp(), 8.dp()).apply {
+            layoutParams = LinearLayout.LayoutParams(9.dp(), 9.dp()).apply {
                 marginEnd = 6.dp()
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#64748B"))
+                setColor(Color.parseColor("#38BDF8"))
             }
         }
 
         val stageTitle = TextView(appCtx).apply {
             text = "Ready"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 12f
+            setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             maxLines = 1
@@ -110,11 +121,11 @@ object FloatingControlOverlay {
         val modePill = TextView(appCtx).apply {
             text = if (cfg.isTrioMode) "3P" else "1P"
             textSize = 9.5f
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(6.dp(), 2.dp(), 6.dp(), 2.dp())
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#240EA5E9"))
+                setColor(Color.parseColor("#0284C7"))
                 cornerRadius = 8.dp().toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -128,11 +139,11 @@ object FloatingControlOverlay {
         val collapseBtn = TextView(appCtx).apply {
             text = "–"
             textSize = 13f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(Color.parseColor("#E2E8F0"))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#22304C"))
+                setColor(Color.parseColor("#263554"))
                 cornerRadius = 8.dp().toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
@@ -147,7 +158,7 @@ object FloatingControlOverlay {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#33F43F5E"))
+                setColor(Color.parseColor("#44F43F5E"))
                 cornerRadius = 8.dp().toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
@@ -161,7 +172,6 @@ object FloatingControlOverlay {
         headerRow.addView(collapseBtn)
         headerRow.addView(closeBtn)
 
-        // Expandable Progress Panel (Live Block Counter + Gradient Bar)
         val progPanel = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 7.dp(), 0, 7.dp())
@@ -169,18 +179,19 @@ object FloatingControlOverlay {
 
         val blocksTxt = TextView(appCtx).apply {
             text = "Tap Start to play"
-            textSize = 11f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
         }
 
         val bar = ProgressBar(appCtx, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
-            progressDrawable = ContextCompat.getDrawable(appCtx, R.drawable.progress_gradient)
+            progressDrawable = ContextCompat.getDrawable(appCtx, R.drawable.progress_notif_strong)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                6.dp()
+                7.dp()
             ).apply {
                 topMargin = 5.dp()
             }
@@ -189,16 +200,15 @@ object FloatingControlOverlay {
         progPanel.addView(blocksTxt)
         progPanel.addView(bar)
 
-        // Full-Width Tactile START / STOP Button
         val toggleBtn = TextView(appCtx).apply {
             text = if (BotLogBus.running.value) "■  STOP" else "▶  START"
-            textSize = 12.5f
+            textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(12.dp(), 8.dp(), 12.dp(), 8.dp())
+            setPadding(12.dp(), 9.dp(), 12.dp(), 9.dp())
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
-                setColor(if (BotLogBus.running.value) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
+                setColor(if (BotLogBus.running.value) Color.parseColor("#E11D48") else Color.parseColor("#059669"))
                 cornerRadius = 12.dp().toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -220,6 +230,7 @@ object FloatingControlOverlay {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val (savedX, savedY) = WidgetPrefs.loadPosition(appCtx, 18.dp(), 160.dp())
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -228,8 +239,8 @@ object FloatingControlOverlay {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 18.dp()
-            y = 160.dp()
+            x = savedX.coerceIn(0, (metrics.widthPixels - 120.dp()).coerceAtLeast(0))
+            y = savedY.coerceIn(0, (metrics.heightPixels - 120.dp()).coerceAtLeast(0))
         }
 
         var initX = 0
@@ -270,7 +281,9 @@ object FloatingControlOverlay {
                     }
                     MotionEvent.ACTION_UP -> {
                         pressFeedbackView?.alpha = 1.0f
-                        if (!dragging) {
+                        if (dragging) {
+                            WidgetPrefs.savePosition(appCtx, params.x, params.y)
+                        } else {
                             onTap?.invoke()
                         }
                         true
@@ -291,11 +304,12 @@ object FloatingControlOverlay {
         collapseBtn.setOnTouchListener(makeInteractiveTouch(collapseBtn) {
             isCollapsed = !isCollapsed
             progPanel.visibility = if (isCollapsed) View.GONE else View.VISIBLE
-            container.minimumWidth = if (isCollapsed) 142.dp() else 176.dp()
+            container.minimumWidth = if (isCollapsed) 146.dp() else 178.dp()
             collapseBtn.text = if (isCollapsed) "+" else "–"
         })
         closeBtn.setOnTouchListener(makeInteractiveTouch(closeBtn) {
-            // Manual ✕: stop engine if running, remove widget, and clear Foreground Service + notifications!
+            // ONLY manual ✕ clears the pin, stops engine, removes widget, and shuts down HUD!
+            WidgetPrefs.setPinned(appCtx, false)
             if (BotLogBus.running.value) {
                 BotEngineController.stop(appCtx, preserveCompleted = false)
             }
@@ -315,10 +329,12 @@ object FloatingControlOverlay {
             miniProgress = bar
             btnToggle = toggleBtn
             isCollapsed = false
+            WidgetPrefs.setPinned(appCtx, true)
             _visibleFlow.value = true
             startObserving(appCtx, dp)
-            // Anchor process in Foreground Service so Android NEVER kills the floating widget!
-            BotEngineController.anchorForWidget(appCtx)
+            if (!fromRestore) {
+                BotEngineController.anchorForWidget(appCtx)
+            }
         } catch (_: Exception) {}
     }
 
@@ -353,7 +369,7 @@ object FloatingControlOverlay {
                     val b = btnToggle ?: return@collectLatest
                     b.text = if (isRunning) "■  STOP" else "▶  START"
                     val bg = b.background as? GradientDrawable
-                    bg?.setColor(if (isRunning) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
+                    bg?.setColor(if (isRunning) Color.parseColor("#E11D48") else Color.parseColor("#059669"))
                     val cfg = BotConfig.load(appCtx)
                     tvModePill?.text = if (cfg.isTrioMode) "3P" else "1P"
                 }
@@ -385,26 +401,27 @@ object FloatingControlOverlay {
 
                     val accentHex = when (p.stageBadge) {
                         "COMPLETE" -> "#10B981"
-                        "STAGE 1", "STAGE 2" -> "#6366F1"
-                        "FINISHING" -> "#F59E0B"
-                        "WAITING" -> "#0EA5E9"
-                        else -> "#64748B"
+                        "STAGE 1", "STAGE 2" -> "#818CF8"
+                        "FINISHING" -> "#FBBF24"
+                        "WAITING" -> "#38BDF8"
+                        else -> "#38BDF8"
                     }
                     dot?.setColor(Color.parseColor(accentHex))
                     val strokeHex = when (p.stageBadge) {
-                        "COMPLETE" -> "#AA10B981"
-                        "STAGE 1", "STAGE 2" -> "#AA6366F1"
-                        "FINISHING" -> "#AAF59E0B"
-                        "WAITING" -> "#AA0EA5E9"
-                        else -> "#666366F1"
+                        "COMPLETE" -> "#CC10B981"
+                        "STAGE 1", "STAGE 2" -> "#CC6366F1"
+                        "FINISHING" -> "#CCF59E0B"
+                        "WAITING" -> "#CC0EA5E9"
+                        else -> "#996366F1"
                     }
-                    cardBg?.setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
+                    cardBg?.setStroke((2 * dp).toInt().coerceAtLeast(2), Color.parseColor(strokeHex))
                 }
             }
         }
     }
 
     fun hide(ctx: Context) {
+        WidgetPrefs.setPinned(ctx.applicationContext, false)
         hideInternalOnly()
         BotEngineController.onWidgetManuallyClosed(ctx.applicationContext)
     }

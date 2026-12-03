@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
+    private lateinit var btnUdpCapture: TextView
     private lateinit var btnCopyLog: TextView
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
@@ -91,13 +92,15 @@ class MainActivity : AppCompatActivity() {
     private var secretsMasked: Boolean = false
     private var isBindingUi: Boolean = false
 
+    private var pendingVpnAction: String = WePlayCaptureVpnService.ACTION_START_CAPTURE
+
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startWePlayCaptureService()
+            startWePlayVpnWithAction(pendingVpnAction)
         } else {
-            Toast.makeText(this, "VPN permission is needed for one-time WePlay auto-setup", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "VPN permission is needed for WePlay capture", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -147,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         etSup2Uid = findViewById(R.id.etSup2Uid)
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
+        btnUdpCapture = findViewById(R.id.btnUdpCapture)
         btnCopyLog = findViewById(R.id.btnCopyLog)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
@@ -220,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         btnFloat.setOnClickListener { toggleFloatingButton() }
         cardStatFloat.setOnClickListener { toggleFloatingButton() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
+        btnUdpCapture.setOnClickListener { toggleUdpOnlyCapture() }
         btnCopyLog.setOnClickListener {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro Log", tvLog.text.toString()))
@@ -247,17 +252,35 @@ class MainActivity : AppCompatActivity() {
             launchWePlayApp()
             return
         }
+        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_CAPTURE
         val prepIntent = VpnService.prepare(this)
         if (prepIntent != null) {
             vpnPermissionLauncher.launch(prepIntent)
         } else {
-            startWePlayCaptureService()
+            startWePlayVpnWithAction(pendingVpnAction)
         }
     }
 
-    private fun startWePlayCaptureService() {
+    private fun toggleUdpOnlyCapture() {
+        if (UdpCaptureBus.running.value) {
+            val stopIntent = Intent(this, WePlayCaptureVpnService::class.java).apply {
+                action = WePlayCaptureVpnService.ACTION_STOP_UDP_ONLY
+            }
+            try { startService(stopIntent) } catch (_: Exception) { UdpCaptureBus.setRunning(false) }
+            return
+        }
+        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_UDP_ONLY
+        val prepIntent = VpnService.prepare(this)
+        if (prepIntent != null) {
+            vpnPermissionLauncher.launch(prepIntent)
+        } else {
+            startWePlayVpnWithAction(pendingVpnAction)
+        }
+    }
+
+    private fun startWePlayVpnWithAction(actionName: String) {
         val intent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-            action = WePlayCaptureVpnService.ACTION_START_CAPTURE
+            action = actionName
         }
         ContextCompat.startForegroundService(this, intent)
     }
@@ -491,7 +514,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     btnStartStop.text = "▶  START"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
-                    tvLiveHeaderState.text = "● Standby • v3.3 Pro"
+                    tvLiveHeaderState.text = "● Standby • v3.4 Pro"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 }
             }
@@ -522,6 +545,19 @@ class MainActivity : AppCompatActivity() {
                     btnFloat.setBackgroundResource(R.drawable.bg_btn_float)
                     tvStatFloat.text = "Off"
                     tvStatFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
+                }
+            }
+        }
+        uiScope.launch {
+            UdpCaptureBus.running.collectLatest { udpOn ->
+                if (udpOn) {
+                    btnUdpCapture.text = "Stop UDP"
+                    btnUdpCapture.setBackgroundResource(R.drawable.bg_chip_amber)
+                    btnUdpCapture.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_amber))
+                } else {
+                    btnUdpCapture.text = "UDP"
+                    btnUdpCapture.setBackgroundResource(R.drawable.bg_chip_indigo)
+                    btnUdpCapture.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
                 }
             }
         }
@@ -605,6 +641,9 @@ class MainActivity : AppCompatActivity() {
             accountsExpanded = false
             updateAccountsVisibility()
             isBindingUi = false
+        }
+        if (WidgetPrefs.isPinned(this) && !FloatingControlOverlay.isAttached() && FloatingControlOverlay.canDraw(this)) {
+            FloatingControlOverlay.show(this)
         }
         updateOneTimeSetupVisibility()
     }

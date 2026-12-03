@@ -2,11 +2,14 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:background="@drawable/bg_notif_card"
     android:orientation="vertical"
-    android:paddingTop="2dp"
-    android:paddingBottom="2dp">
+    android:paddingStart="13dp"
+    android:paddingTop="11dp"
+    android:paddingEnd="13dp"
+    android:paddingBottom="11dp">
 
-    <!-- Top Badge Row -->
+    <!-- Strong Top Tactical Badge Row -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -17,13 +20,13 @@
             android:id="@+id/ntExpStageBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_notif_badge"
-            android:paddingStart="8dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="2dp"
-            android:text="STANDBY"
-            android:textColor="#818CF8"
+            android:background="@drawable/bg_notif_pill_indigo"
+            android:paddingStart="9dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="9dp"
+            android:paddingBottom="3dp"
+            android:text="WIDGET PINNED"
+            android:textColor="#FFFFFF"
             android:textSize="10sp"
             android:textStyle="bold" />
 
@@ -32,13 +35,28 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
-            android:background="@drawable/bg_notif_mode"
+            android:background="@drawable/bg_notif_pill_cyan"
             android:paddingStart="8dp"
-            android:paddingTop="2dp"
+            android:paddingTop="3dp"
             android:paddingEnd="8dp"
-            android:paddingBottom="2dp"
+            android:paddingBottom="3dp"
             android:text="SOLO 1P"
-            android:textColor="#38BDF8"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ntExpWinsBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_pill_slate"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:text="0 WINS"
+            android:textColor="#E2E8F0"
             android:textSize="10sp"
             android:textStyle="bold" />
 
@@ -53,21 +71,22 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="0%"
-            android:textColor="#10B981"
-            android:textSize="15sp"
+            android:textColor="#34D399"
+            android:textSize="18sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Main Headline & Detail -->
+    <!-- Bold High-Contrast Headline & Status Detail -->
     <TextView
         android:id="@+id/ntExpHeadline"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Ready to Play"
-        android:textSize="16sp"
+        android:text="Alpaca Pro Ready"
+        android:textColor="#FFFFFF"
+        android:textSize="17sp"
         android:textStyle="bold" />
 
     <TextView
@@ -77,26 +96,26 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Floating widget active — tap Start when ready"
-        android:textColor="#94A3B8"
+        android:text="Floating widget locked on screen until manual ✕"
+        android:textColor="#CBD5E1"
         android:textSize="12sp" />
 
-    <!-- Sleek Gradient Progress Bar -->
+    <!-- Thick Glowing Gradient Progress Bar -->
     <ProgressBar
         android:id="@+id/ntExpProgress"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="8dp"
-        android:layout_marginTop="8dp"
+        android:layout_height="10dp"
+        android:layout_marginTop="9dp"
         android:max="100"
         android:progress="0"
-        android:progressDrawable="@drawable/progress_gradient" />
+        android:progressDrawable="@drawable/progress_notif_strong" />
 
-    <!-- 3-Stage Live Pipeline Pills -->
+    <!-- Bold 3-Stage Live Pipeline Pills -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="9dp"
         android:orientation="horizontal">
 
         <TextView
@@ -105,11 +124,11 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_notif_step"
+            android:background="@drawable/bg_notif_step_idle"
             android:gravity="center"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
-            android:text="1 • Stage 1"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="1 • STAGE 1"
             android:textColor="#94A3B8"
             android:textSize="10sp"
             android:textStyle="bold" />
@@ -121,11 +140,11 @@
             android:layout_marginStart="2dp"
             android:layout_marginEnd="2dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_notif_step"
+            android:background="@drawable/bg_notif_step_idle"
             android:gravity="center"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
-            android:text="2 • Stage 2"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="2 • STAGE 2"
             android:textColor="#94A3B8"
             android:textSize="10sp"
             android:textStyle="bold" />
@@ -136,11 +155,11 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_notif_step"
+            android:background="@drawable/bg_notif_step_idle"
             android:gravity="center"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
-            android:text="3 • 45s Win"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="3 • 45s WIN"
             android:textColor="#94A3B8"
             android:textSize="10sp"
             android:textStyle="bold" />

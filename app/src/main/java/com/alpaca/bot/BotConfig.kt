@@ -59,3 +59,36 @@ data class BotConfig(
         }
     }
 }
+
+object WidgetPrefs {
+    private const val PREF_NAME = "alpaca_widget_state"
+
+    fun isPinned(ctx: Context): Boolean {
+        return ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean("widget_pinned", false)
+    }
+
+    fun setPinned(ctx: Context, pinned: Boolean) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("widget_pinned", pinned).apply()
+    }
+
+    fun savePosition(ctx: Context, x: Int, y: Int) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putInt("widget_x", x).putInt("widget_y", y).apply()
+    }
+
+    fun loadPosition(ctx: Context, defaultX: Int, defaultY: Int): Pair<Int, Int> {
+        val p = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return p.getInt("widget_x", defaultX) to p.getInt("widget_y", defaultY)
+    }
+
+    fun saveLastUdpCapture(ctx: Context, hexToken: String, wpdid: String, fullString: String) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("udp_hex", hexToken)
+            .putString("udp_wpdid", wpdid)
+            .putString("udp_full", fullString)
+            .apply()
+    }
+}

@@ -81,7 +81,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
-    private lateinit var btnUdpCapture: TextView
+    private lateinit var btnCopyUdpString: TextView
+    private lateinit var tvCapturedUdpString: TextView
+    private lateinit var btnUdpString: TextView
     private lateinit var btnCopyLog: TextView
     private lateinit var btnClearLog: TextView
     private lateinit var svLog: ScrollView
@@ -92,15 +94,13 @@ class MainActivity : AppCompatActivity() {
     private var secretsMasked: Boolean = false
     private var isBindingUi: Boolean = false
 
-    private var pendingVpnAction: String = WePlayCaptureVpnService.ACTION_START_CAPTURE
-
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startWePlayVpnWithAction(pendingVpnAction)
+            startWePlayCaptureService()
         } else {
-            Toast.makeText(this, "VPN permission is needed for WePlay capture", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "VPN permission is needed for one-time WePlay auto-setup", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -150,7 +150,9 @@ class MainActivity : AppCompatActivity() {
         etSup2Uid = findViewById(R.id.etSup2Uid)
         etSup2Secret = findViewById(R.id.etSup2Secret)
 
-        btnUdpCapture = findViewById(R.id.btnUdpCapture)
+        btnCopyUdpString = findViewById(R.id.btnCopyUdpString)
+        tvCapturedUdpString = findViewById(R.id.tvCapturedUdpString)
+        btnUdpString = findViewById(R.id.btnUdpString)
         btnCopyLog = findViewById(R.id.btnCopyLog)
         btnClearLog = findViewById(R.id.btnClearLog)
         svLog = findViewById(R.id.svLog)
@@ -224,7 +226,8 @@ class MainActivity : AppCompatActivity() {
         btnFloat.setOnClickListener { toggleFloatingButton() }
         cardStatFloat.setOnClickListener { toggleFloatingButton() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
-        btnUdpCapture.setOnClickListener { toggleUdpOnlyCapture() }
+        btnUdpString.setOnClickListener { onStoredUdpStringClicked() }
+        btnCopyUdpString.setOnClickListener { onStoredUdpStringClicked() }
         btnCopyLog.setOnClickListener {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro Log", tvLog.text.toString()))
@@ -252,37 +255,46 @@ class MainActivity : AppCompatActivity() {
             launchWePlayApp()
             return
         }
-        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_CAPTURE
         val prepIntent = VpnService.prepare(this)
         if (prepIntent != null) {
             vpnPermissionLauncher.launch(prepIntent)
         } else {
-            startWePlayVpnWithAction(pendingVpnAction)
+            startWePlayCaptureService()
         }
     }
 
-    private fun toggleUdpOnlyCapture() {
-        if (UdpCaptureBus.running.value) {
-            val stopIntent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-                action = WePlayCaptureVpnService.ACTION_STOP_UDP_ONLY
-            }
-            try { startService(stopIntent) } catch (_: Exception) { UdpCaptureBus.setRunning(false) }
-            return
-        }
-        pendingVpnAction = WePlayCaptureVpnService.ACTION_START_UDP_ONLY
-        val prepIntent = VpnService.prepare(this)
-        if (prepIntent != null) {
-            vpnPermissionLauncher.launch(prepIntent)
-        } else {
-            startWePlayVpnWithAction(pendingVpnAction)
-        }
-    }
-
-    private fun startWePlayVpnWithAction(actionName: String) {
+    private fun startWePlayCaptureService() {
         val intent = Intent(this, WePlayCaptureVpnService::class.java).apply {
-            action = actionName
+            action = WePlayCaptureVpnService.ACTION_START_CAPTURE
         }
         ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun refreshStoredUdpUi(overrideValue: String? = null) {
+        val stored = (overrideValue ?: WidgetPrefs.loadUdpFullString(this)).trim()
+        tvCapturedUdpString.text = stored
+        if (stored.isNotEmpty()) {
+            btnUdpString.text = "UDP ✓"
+            btnUdpString.setBackgroundResource(R.drawable.bg_chip_emerald)
+            btnUdpString.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            btnCopyUdpString.visibility = View.VISIBLE
+        } else {
+            btnUdpString.text = "UDP: Empty"
+            btnUdpString.setBackgroundResource(R.drawable.bg_subcard)
+            btnUdpString.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
+            btnCopyUdpString.visibility = View.GONE
+        }
+    }
+
+    private fun onStoredUdpStringClicked() {
+        val stored = WidgetPrefs.loadUdpFullString(this).trim()
+        if (stored.isEmpty()) {
+            Toast.makeText(this, "UDP string is empty — captured once during Solo Auto-Capture", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro UDP String", stored))
+        Toast.makeText(this, "Captured UDP string copied ✓", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopWePlayCaptureService() {
@@ -404,6 +416,8 @@ class MainActivity : AppCompatActivity() {
         updateAccountsVisibility()
         applySecretMasking()
         isBindingUi = false
+        refreshStoredUdpUi()
+        CaptureStateBus.setUdpFullString(WidgetPrefs.loadUdpFullString(this))
         updateOneTimeSetupVisibility()
     }
 
@@ -514,7 +528,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     btnStartStop.text = "▶  START"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
-                    tvLiveHeaderState.text = "● Standby • v3.4 Pro"
+                    tvLiveHeaderState.text = "● Standby • v3.4.1 Pro"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 }
             }
@@ -549,16 +563,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         uiScope.launch {
-            UdpCaptureBus.running.collectLatest { udpOn ->
-                if (udpOn) {
-                    btnUdpCapture.text = "Stop UDP"
-                    btnUdpCapture.setBackgroundResource(R.drawable.bg_chip_amber)
-                    btnUdpCapture.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_amber))
-                } else {
-                    btnUdpCapture.text = "UDP"
-                    btnUdpCapture.setBackgroundResource(R.drawable.bg_chip_indigo)
-                    btnUdpCapture.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                }
+            CaptureStateBus.udpFullString.collectLatest { udpVal ->
+                refreshStoredUdpUi(udpVal.ifEmpty { WidgetPrefs.loadUdpFullString(this@MainActivity) })
             }
         }
         uiScope.launch {
@@ -645,6 +651,7 @@ class MainActivity : AppCompatActivity() {
         if (WidgetPrefs.isPinned(this) && !FloatingControlOverlay.isAttached() && FloatingControlOverlay.canDraw(this)) {
             FloatingControlOverlay.show(this)
         }
+        refreshStoredUdpUi()
         updateOneTimeSetupVisibility()
     }
 

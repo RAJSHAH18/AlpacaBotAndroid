@@ -45,7 +45,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:text="● Standby • v3.4 Pro"
+                    android:text="● Standby • v3.4.1 Pro"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -429,7 +429,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:text="Monitors only WePlay game setup once, saves automatically, then turns off."
+                android:text="Reopen WePlay fresh once to capture UDP string + Crazy Alpaca UID &amp; Secret, then VPN auto-stops."
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -648,6 +648,53 @@
                     android:textSize="14sp" />
 
                 <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Captured UDP String (One-Time)"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnCopyUdpString"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:padding="4dp"
+                        android:text="Copy UDP"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvCapturedUdpString"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="Empty — captured once during Solo Auto-Capture"
+                    android:minHeight="44dp"
+                    android:paddingStart="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="10dp"
+                    android:text=""
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+
+                <LinearLayout
                     android:id="@+id/llSupporters"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -757,19 +804,19 @@
                     android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/btnUdpCapture"
+                    android:id="@+id/btnUdpString"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="12dp"
-                    android:background="@drawable/bg_chip_indigo"
+                    android:background="@drawable/bg_subcard"
                     android:clickable="true"
                     android:focusable="true"
                     android:paddingStart="9dp"
                     android:paddingTop="3dp"
                     android:paddingEnd="9dp"
                     android:paddingBottom="3dp"
-                    android:text="UDP"
-                    android:textColor="@color/text_primary"
+                    android:text="UDP: Empty"
+                    android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:textStyle="bold" />
 

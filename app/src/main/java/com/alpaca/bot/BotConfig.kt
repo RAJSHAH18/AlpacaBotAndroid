@@ -91,4 +91,19 @@ object WidgetPrefs {
             .putString("udp_full", fullString)
             .apply()
     }
+
+    fun loadUdpFullString(ctx: Context): String {
+        return ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("udp_full", "") ?: ""
+    }
+
+    fun loadUdpWpdid(ctx: Context): String {
+        return ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("udp_wpdid", "") ?: ""
+    }
+
+    fun loadUdpHex(ctx: Context): String {
+        return ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("udp_hex", "") ?: ""
+    }
 }

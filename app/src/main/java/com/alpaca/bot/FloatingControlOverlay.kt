@@ -72,7 +72,23 @@ object FloatingControlOverlay {
         }
         if (!canDraw(appCtx)) return
 
-        val windowManager = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val overlayCtx: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+                val defaultDisplay = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                if (defaultDisplay != null) {
+                    appCtx.createDisplayContext(defaultDisplay)
+                        .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                } else {
+                    appCtx
+                }
+            } catch (_: Exception) {
+                appCtx
+            }
+        } else {
+            appCtx
+        }
+        val windowManager = overlayCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = windowManager
 
         val metrics = appCtx.resources.displayMetrics
@@ -235,12 +251,17 @@ object FloatingControlOverlay {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             typeFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = savedX.coerceIn(0, (metrics.widthPixels - 120.dp()).coerceAtLeast(0))
             y = savedY.coerceIn(0, (metrics.heightPixels - 120.dp()).coerceAtLeast(0))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         var initX = 0
@@ -335,7 +356,9 @@ object FloatingControlOverlay {
             if (!fromRestore) {
                 BotEngineController.anchorForWidget(appCtx)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            BotLogBus.log("Widget Error: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     fun refreshModePill(ctx: Context) {

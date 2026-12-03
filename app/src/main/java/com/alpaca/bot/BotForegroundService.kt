@@ -184,7 +184,11 @@ class BotForegroundService : Service() {
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
+                }
             } catch (_: Exception) {}
         }
 
@@ -349,6 +353,17 @@ class BotForegroundService : Service() {
                 .setOngoing(true) // CRITICAL: keeps foreground priority locked on Vivo/Android!
                 .setSilent(true)
                 .setContentIntent(openPi)
+                .apply {
+                    if (widgetOn || isRunning) {
+                        val repostIntent = Intent(ctx, BotForegroundService::class.java).apply { action = ACTION_KEEP_WIDGET_ALIVE }
+                        val repostPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            PendingIntent.getForegroundService(ctx, 4, repostIntent, piFlags)
+                        } else {
+                            PendingIntent.getService(ctx, 4, repostIntent, piFlags)
+                        }
+                        setDeleteIntent(repostPi)
+                    }
+                }
 
             if (isRunning) {
                 val stopIntent = Intent(ctx, BotForegroundService::class.java).apply { action = ACTION_STOP }
@@ -446,7 +461,7 @@ class BotForegroundService : Service() {
                     startAsForeground("Floating widget active", 0, 0, indeterminate = false)
                 } else {
                     val p = BotLogBus.progress.value
-                    postProNotif(this, BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, false)
+                    startAsForeground(BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, indeterminate = false)
                 }
                 return START_STICKY
             }

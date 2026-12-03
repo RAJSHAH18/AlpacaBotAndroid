@@ -528,7 +528,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     btnStartStop.text = "▶  START"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
-                    tvLiveHeaderState.text = "● Standby • v3.4.1 Pro"
+                    tvLiveHeaderState.text = "● Standby • v3.5 Pro"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 }
             }
@@ -632,6 +632,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         FloatingControlOverlay.show(this)
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                Toast.makeText(this, "Tip: Tap 'Fix Battery' once so your phone never kills the widget", Toast.LENGTH_LONG).show()
+            }
+        } catch (_: Exception) {}
     }
 
     override fun onResume() {

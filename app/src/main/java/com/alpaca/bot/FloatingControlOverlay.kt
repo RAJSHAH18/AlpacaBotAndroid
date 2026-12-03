@@ -33,6 +33,7 @@ object FloatingControlOverlay {
     private var rootView: LinearLayout? = null
     private var dotView: View? = null
     private var tvStageTitle: TextView? = null
+    private var tvModePill: TextView? = null
     private var btnCollapse: TextView? = null
     private var btnClose: TextView? = null
     private var progressPanel: LinearLayout? = null
@@ -53,7 +54,10 @@ object FloatingControlOverlay {
     }
 
     fun show(ctx: Context) {
-        if (rootView != null) return
+        if (rootView != null) {
+            BotEngineController.anchorForWidget(ctx)
+            return
+        }
         if (!canDraw(ctx)) return
 
         val appCtx = ctx.applicationContext
@@ -64,20 +68,21 @@ object FloatingControlOverlay {
         val dp = metrics.density
         fun Int.dp(): Int = (this * dp).toInt()
         val touchSlop = ViewConfiguration.get(appCtx).scaledTouchSlop.coerceAtLeast(10.dp())
+        val cfg = BotConfig.load(appCtx)
 
         val container = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
-            minimumWidth = 166.dp()
+            minimumWidth = 176.dp()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F00C1324"))
+                setColor(Color.parseColor("#F20B1222"))
                 cornerRadius = 20.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#776366F1"))
+                setStroke(1.dp(), Color.parseColor("#886366F1"))
             }
-            elevation = 12.dp().toFloat()
+            elevation = 14.dp().toFloat()
         }
 
-        // Top Header Row: live dot + stage label + minimize (–) + close/remove (✕)
+        // Top Header Row: live dot + stage label + mode pill + minimize (–) + close/remove (✕)
         val headerRow = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -102,6 +107,24 @@ object FloatingControlOverlay {
             maxLines = 1
         }
 
+        val modePill = TextView(appCtx).apply {
+            text = if (cfg.isTrioMode) "3P" else "1P"
+            textSize = 9.5f
+            setTextColor(Color.parseColor("#38BDF8"))
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(6.dp(), 2.dp(), 6.dp(), 2.dp())
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#240EA5E9"))
+                cornerRadius = 8.dp().toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = 4.dp()
+            }
+        }
+
         val collapseBtn = TextView(appCtx).apply {
             text = "–"
             textSize = 13f
@@ -113,7 +136,7 @@ object FloatingControlOverlay {
                 cornerRadius = 8.dp().toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
-                marginStart = 6.dp()
+                marginStart = 5.dp()
             }
         }
 
@@ -134,6 +157,7 @@ object FloatingControlOverlay {
 
         headerRow.addView(dot)
         headerRow.addView(stageTitle)
+        headerRow.addView(modePill)
         headerRow.addView(collapseBtn)
         headerRow.addView(closeBtn)
 
@@ -208,7 +232,6 @@ object FloatingControlOverlay {
             y = 160.dp()
         }
 
-        // Responsive drag + tap detector with proper scaledTouchSlop (fixes taps being eaten as drags!)
         var initX = 0
         var initY = 0
         var touchX = 0f
@@ -268,14 +291,15 @@ object FloatingControlOverlay {
         collapseBtn.setOnTouchListener(makeInteractiveTouch(collapseBtn) {
             isCollapsed = !isCollapsed
             progPanel.visibility = if (isCollapsed) View.GONE else View.VISIBLE
-            container.minimumWidth = if (isCollapsed) 128.dp() else 166.dp()
+            container.minimumWidth = if (isCollapsed) 142.dp() else 176.dp()
             collapseBtn.text = if (isCollapsed) "+" else "–"
         })
         closeBtn.setOnTouchListener(makeInteractiveTouch(closeBtn) {
+            // Manual ✕: stop engine if running, remove widget, and clear Foreground Service + notifications!
             if (BotLogBus.running.value) {
                 BotEngineController.stop(appCtx, preserveCompleted = false)
             }
-            hide()
+            hide(appCtx)
         })
 
         try {
@@ -283,6 +307,7 @@ object FloatingControlOverlay {
             rootView = container
             dotView = dot
             tvStageTitle = stageTitle
+            tvModePill = modePill
             btnCollapse = collapseBtn
             btnClose = closeBtn
             progressPanel = progPanel
@@ -291,8 +316,15 @@ object FloatingControlOverlay {
             btnToggle = toggleBtn
             isCollapsed = false
             _visibleFlow.value = true
-            startObserving()
+            startObserving(appCtx, dp)
+            // Anchor process in Foreground Service so Android NEVER kills the floating widget!
+            BotEngineController.anchorForWidget(appCtx)
         } catch (_: Exception) {}
+    }
+
+    fun refreshModePill(ctx: Context) {
+        val cfg = BotConfig.load(ctx.applicationContext)
+        tvModePill?.text = if (cfg.isTrioMode) "3P" else "1P"
     }
 
     private fun onFloatingStartStopClicked(appCtx: Context) {
@@ -300,6 +332,7 @@ object FloatingControlOverlay {
             BotEngineController.stop(appCtx, preserveCompleted = false)
         } else {
             val cfg = BotConfig.load(appCtx)
+            tvModePill?.text = if (cfg.isTrioMode) "3P" else "1P"
             if (cfg.leaderUid <= 0L || cfg.leaderSecret.isBlank()) {
                 Toast.makeText(appCtx, "Enter your Leader UID & Secret in Alpaca Pro first", Toast.LENGTH_SHORT).show()
                 val openMain = Intent(appCtx, MainActivity::class.java).apply {
@@ -312,7 +345,7 @@ object FloatingControlOverlay {
         }
     }
 
-    private fun startObserving() {
+    private fun startObserving(appCtx: Context, dp: Float) {
         obsJob?.cancel()
         obsJob = scope.launch {
             launch {
@@ -321,6 +354,8 @@ object FloatingControlOverlay {
                     b.text = if (isRunning) "■  STOP" else "▶  START"
                     val bg = b.background as? GradientDrawable
                     bg?.setColor(if (isRunning) Color.parseColor("#F43F5E") else Color.parseColor("#10B981"))
+                    val cfg = BotConfig.load(appCtx)
+                    tvModePill?.text = if (cfg.isTrioMode) "3P" else "1P"
                 }
             }
             launch {
@@ -329,13 +364,14 @@ object FloatingControlOverlay {
                     val blocks = tvBlocks ?: return@collectLatest
                     val bar = miniProgress ?: return@collectLatest
                     val dot = dotView?.background as? GradientDrawable
+                    val cardBg = rootView?.background as? GradientDrawable
 
                     title.text = when (p.stageBadge) {
                         "STAGE 1" -> "Stage 1"
                         "STAGE 2" -> "Stage 2"
                         "FINISHING" -> "Hold 45s"
                         "COMPLETE" -> "Done ✓"
-                        "WAITING" -> "Waiting..."
+                        "WAITING" -> "Waiting"
                         else -> "Ready"
                     }
 
@@ -347,20 +383,33 @@ object FloatingControlOverlay {
 
                     bar.progress = p.percent
 
-                    val dotColor = when (p.stageBadge) {
+                    val accentHex = when (p.stageBadge) {
                         "COMPLETE" -> "#10B981"
                         "STAGE 1", "STAGE 2" -> "#6366F1"
                         "FINISHING" -> "#F59E0B"
                         "WAITING" -> "#0EA5E9"
                         else -> "#64748B"
                     }
-                    dot?.setColor(Color.parseColor(dotColor))
+                    dot?.setColor(Color.parseColor(accentHex))
+                    val strokeHex = when (p.stageBadge) {
+                        "COMPLETE" -> "#AA10B981"
+                        "STAGE 1", "STAGE 2" -> "#AA6366F1"
+                        "FINISHING" -> "#AAF59E0B"
+                        "WAITING" -> "#AA0EA5E9"
+                        else -> "#666366F1"
+                    }
+                    cardBg?.setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
                 }
             }
         }
     }
 
-    fun hide() {
+    fun hide(ctx: Context) {
+        hideInternalOnly()
+        BotEngineController.onWidgetManuallyClosed(ctx.applicationContext)
+    }
+
+    internal fun hideInternalOnly() {
         obsJob?.cancel()
         obsJob = null
         val v = rootView
@@ -372,6 +421,7 @@ object FloatingControlOverlay {
         rootView = null
         dotView = null
         tvStageTitle = null
+        tvModePill = null
         btnCollapse = null
         btnClose = null
         progressPanel = null

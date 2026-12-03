@@ -2481,7 +2481,7 @@ class BotEngine(private val cfg: BotConfig) {
         trackProgress: Boolean
     ): BurstOutcome {
         val paceMs = 58.0
-        var nextAt = NtpClock.trueUtcMs()
+        var lastTouchSendMs = 0.0
         var consecDead = 0
 
         for ((i, cmdItem) in sequence.withIndex()) {
@@ -2500,15 +2500,18 @@ class BotEngine(private val cfg: BotConfig) {
             when (cmdItem) {
                 is ActionCmd.HoldFinal153 -> continue
                 is ActionCmd.Touch -> {
-                    val now = NtpClock.trueUtcMs()
-                    if (now < nextAt) delay((nextAt - now).toLong().coerceAtLeast(1L))
+                    // Exact new.py / three2.py send-to-send 58ms pacing (RTT overlaps with 58ms interval!)
+                    if (lastTouchSendMs > 0.0) {
+                        val gap = paceMs - (NtpClock.trueUtcMs() - lastTouchSendMs)
+                        if (gap > 0.5) delay(gap.toLong().coerceAtLeast(1L))
+                    }
                     val p = JSONObject()
                         .put("block_id", cmdItem.blockId)
                         .put("block_state", 0)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
+                    lastTouchSendMs = NtpClock.trueUtcMs()
                     val ok = sendWithExactRetry(ws, "CMD_TOUCH_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
-                    nextAt = NtpClock.trueUtcMs() + paceMs
                     if (!ok) {
                         if (!ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                         consecDead++
@@ -2525,25 +2528,23 @@ class BotEngine(private val cfg: BotConfig) {
                     }
                 }
                 is ActionCmd.WhPush -> {
-                    delay(60L)
+                    // Exact three2.py: immediate warehouse push (16) without extra artificial sleeps
                     val p = JSONObject()
                         .put("id", cmdItem.blockId)
                         .put("type", 0)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
                     val ok = sendWithExactRetry(ws, "CMD_CHOOSE_COMMON_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
-                    nextAt = NtpClock.trueUtcMs() + 80.0
                     if (!ok && !ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                 }
                 is ActionCmd.WhPull -> {
-                    delay(60L)
+                    // Exact three2.py: immediate warehouse pull (153) without extra artificial sleeps
                     val p = JSONObject()
                         .put("id", cmdItem.blockId)
                         .put("type", 0)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
                     val ok = sendWithExactRetry(ws, "CMD_USE_COMMON_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
-                    nextAt = NtpClock.trueUtcMs() + 80.0
                     if (!ok && !ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                 }
                 is ActionCmd.HotTime -> {
@@ -2572,7 +2573,6 @@ class BotEngine(private val cfg: BotConfig) {
                     } else if (acceptedType < 0 && !ws.isConnected) {
                         return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                     }
-                    nextAt = NtpClock.trueUtcMs() + paceMs
                 }
                 is ActionCmd.Prop -> {
                     val p = JSONObject()

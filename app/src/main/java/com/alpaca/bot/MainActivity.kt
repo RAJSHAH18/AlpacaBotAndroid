@@ -173,12 +173,14 @@ class MainActivity : AppCompatActivity() {
         tabSolo.setOnClickListener {
             applyModeSelection(false)
             autoSaveCurrentInputs()
+            FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
         }
         tabTrio.setOnClickListener {
             stopWePlayCaptureService()
             applyModeSelection(true)
             autoSaveCurrentInputs()
+            FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
         }
 
@@ -484,12 +486,12 @@ class MainActivity : AppCompatActivity() {
                 if (isRunning) {
                     btnStartStop.text = "■  STOP"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_stop)
-                    tvLiveHeaderState.text = "● Active"
+                    tvLiveHeaderState.text = "● Active • C++17 ${NativeSolver.recommendedThreads(0)}T"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_emerald))
                 } else {
                     btnStartStop.text = "▶  START"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
-                    tvLiveHeaderState.text = "● Standby"
+                    tvLiveHeaderState.text = "● Standby • v3.3 Pro"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 }
             }
@@ -575,7 +577,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFloatingButton() {
         autoSaveCurrentInputs()
         if (FloatingControlOverlay.isShowing) {
-            FloatingControlOverlay.hide()
+            FloatingControlOverlay.hide(this)
             return
         }
         if (!FloatingControlOverlay.canDraw(this)) {
@@ -609,8 +611,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiScope.cancel()
-        if (isFinishing && !BotLogBus.running.value) {
-            FloatingControlOverlay.hide()
+        // NEVER close the Floating Widget when closing the app — it stays alive until manual ✕!
+        if (isFinishing && !BotLogBus.running.value && !FloatingControlOverlay.isShowing) {
             BotForegroundService.cancelAllNotifs(this)
         }
         super.onDestroy()

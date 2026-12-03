@@ -45,7 +45,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:text="● Standby"
+                    android:text="● Standby • v3.3 Pro"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>

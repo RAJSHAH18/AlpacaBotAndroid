@@ -13,6 +13,7 @@ target_compile_options(alpacasolver PRIVATE
     -O3
     -DNDEBUG
     -fomit-frame-pointer
+    -funroll-loops
     -Wall
     -Wextra
 )

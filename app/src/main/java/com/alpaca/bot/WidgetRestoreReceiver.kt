@@ -7,11 +7,17 @@ import androidx.core.content.ContextCompat
 
 class WidgetRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (!WidgetPrefs.isPinned(context)) return
-        if (!FloatingControlOverlay.canDraw(context)) return
+        val hasActiveMatch = MatchCheckpointPrefs.loadFresh(context) != null
+        val widgetPinned = WidgetPrefs.isPinned(context) && FloatingControlOverlay.canDraw(context)
+        if (!hasActiveMatch && !widgetPinned) return
         try {
+            val actionName = if (hasActiveMatch) {
+                BotForegroundService.ACTION_RESUME_OR_KEEP_ALIVE
+            } else {
+                BotForegroundService.ACTION_KEEP_WIDGET_ALIVE
+            }
             val svc = Intent(context, BotForegroundService::class.java).apply {
-                action = BotForegroundService.ACTION_KEEP_WIDGET_ALIVE
+                action = actionName
             }
             ContextCompat.startForegroundService(context, svc)
         } catch (_: Exception) {}

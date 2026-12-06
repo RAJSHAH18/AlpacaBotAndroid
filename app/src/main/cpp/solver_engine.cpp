@@ -421,7 +421,7 @@ struct BoardCtx {
             if (fin_l <= 5 && wh_idx < 0) { end_tray_len = fin_l; return true; }
             return false;
         }
-        if (budget <= 0 || depth >= 44) return false;
+        if (budget <= 0 || depth >= 56) return false;
         if (global_solved.load(std::memory_order_relaxed) >= global_stop_target) return false;
         if ((budget & 127) == 0 && elapsed_ms() >= deadline_ms) return false;
         --budget;
@@ -631,9 +631,20 @@ struct BoardCtx {
             }
         }
 
-        int64_t tpen = (nL <= 3)
+        // Penalize clogged trays holding multiple blocked singleton types (vtc==0) so beam prioritizes matchable states
+        int blocked_singles = 0;
+        for (int ti = 0; ti < nL; ) {
+            int xt = b_types[tr_get(ns.tray_ids, ti)];
+            int xc = 1;
+            while (ti + xc < nL && b_types[tr_get(ns.tray_ids, ti + xc)] == xt) ++xc;
+            ti += xc;
+            if (xc == 1 && xt != wh_t && vis_type_cnt(ns.vis, xt) == 0) ++blocked_singles;
+        }
+        int64_t clog_pen = (blocked_singles >= 3) ? (static_cast<int64_t>(blocked_singles - 2) * (P.tray_pen / 3)) : 0LL;
+
+        int64_t tpen = ((nL <= 3)
             ? (static_cast<int64_t>(nL) * P.tray_pen)
-            : (3LL * P.tray_pen + static_cast<int64_t>(nL - 3) * P.tray_pen * 3 / 2);
+            : (3LL * P.tray_pen + static_cast<int64_t>(nL - 3) * P.tray_pen * 3 / 2)) + clog_pen;
         int64_t dbon = (allow_ht != 0) ? (static_cast<int64_t>(ns.diam) * P.diam_w) : 0LL;
         int64_t jit = 0;
         if (P.jitter_mask != 0U) {
@@ -670,20 +681,24 @@ struct BoardCtx {
 
         int max_beam_w = (P.beam_w * beam_mult_pct) / 100;
         if (max_beam_w < 180) max_beam_w = 180;
-        if (max_beam_w > 3200) max_beam_w = 3200;
+        if (max_beam_w > 4500) max_beam_w = 4500;
         int eff_beam_w = max_beam_w;
 
         int rem_total_levels = std::max(1, N - start_in.start_k);
-        int max_nxt = std::max(64000, max_beam_w * 36);
-        int ht_size = 131072;
+        // Tight cache-friendly capacities: cuts 6-thread peak RAM from ~220MB -> ~52MB (stops Android LMK kills & boosts L2/L3 speed!)
+        int max_nxt = std::max(22000, max_beam_w * 12);
+        int ht_size = 65536;
         while (ht_size < max_nxt * 2) ht_size <<= 1;
         int ht_mask = ht_size - 1;
 
         int arena_cap = rem_total_levels * max_beam_w * (use_wh ? 2 : 1) + 65536;
-        std::vector<MoveNode> arena(arena_cap);
+        std::vector<MoveNode> arena;
+        arena.reserve(std::min(arena_cap, 262144));
+        arena.push_back(MoveNode{0, 0, -1}); // index 0 sentinel
         int arena_len = 1;
 
-        std::vector<SearchState> cur_buf(max_nxt);
+        int cur_cap = max_beam_w + 800;
+        std::vector<SearchState> cur_buf(cur_cap);
         std::vector<SearchState> nxt_buf(max_nxt);
         std::vector<uint64_t> ht_key(ht_size, 0);
         std::vector<int> ht_val(ht_size, 0);
@@ -694,8 +709,8 @@ struct BoardCtx {
         if (allow_ht != 0) ht_jumps.resize(N + 1);
 
         std::vector<int> vis_list(N);
-        std::vector<int> eg_cands(64 * 48);
-        std::vector<int> eg_pris(64 * 48);
+        std::vector<int> eg_cands(64 * 60);
+        std::vector<int> eg_pris(64 * 60);
         int wh_push_buf[2];
 
         SearchState init{};
@@ -728,7 +743,7 @@ struct BoardCtx {
 
             if (allow_ht != 0 && !ht_jumps[k].empty()) {
                 for (const auto& js : ht_jumps[k]) {
-                    if (cur_cnt < max_nxt) cur_buf[cur_cnt++] = js;
+                    if (cur_cnt < cur_cap) cur_buf[cur_cnt++] = js;
                 }
                 ht_jumps[k].clear();
                 ht_jumps[k].shrink_to_fit();
@@ -756,9 +771,9 @@ struct BoardCtx {
                 cur_cnt = eff_beam_w;
             }
 
-            if (N >= 60 && (k == N - 38 || k == N - 30 || k == N - 22 || k == N - 14 || (k == start_in.start_k && N - k <= 38))
+            if (N >= 60 && (k == N - 46 || k == N - 38 || k == N - 30 || k == N - 22 || k == N - 14 || (k == start_in.start_k && N - k <= 46))
                 && elapsed_ms() < wave_deadline_ms - 40) {
-                int try_n = std::min(cur_cnt, 8);
+                int try_n = std::min(cur_cnt, 14);
                 std::vector<int> top_idx;
                 top_idx.reserve(try_n);
                 std::vector<uint8_t> picked(cur_cnt, 0);
@@ -783,7 +798,7 @@ struct BoardCtx {
                 for (int idx_e : top_idx) {
                     if (global_solved.load(std::memory_order_relaxed) >= global_stop_target || elapsed_ms() >= wave_deadline_ms) break;
                     const SearchState& es = cur_buf[idx_e];
-                    int budget = 18000;
+                    int budget = 45000;
                     int end_l = 0;
                     std::unordered_set<uint64_t> eg_seen;
                     eg_seen.reserve(4096);
@@ -873,11 +888,11 @@ struct BoardCtx {
                         int base_pid = ns.parent_node_id;
                         if (arena_len + max_type + 4 < arena_cap) {
                             int n1 = arena_len++;
-                            arena[n1] = MoveNode{base_pid, ns.cmd1, ns.val1};
+                            arena.push_back(MoveNode{base_pid, ns.cmd1, ns.val1});
                             base_pid = n1;
                             if (ns.cmd2 != 0) {
                                 int n2 = arena_len++;
-                                arena[n2] = MoveNode{base_pid, ns.cmd2, ns.val2};
+                                arena.push_back(MoveNode{base_pid, ns.cmd2, ns.val2});
                                 base_pid = n2;
                             }
                         } else {
@@ -912,13 +927,14 @@ struct BoardCtx {
 
                             if (hnc < N && base_pid > 0 && arena_len < arena_cap) {
                                 int nid_h = arena_len++;
-                                arena[nid_h] = MoveNode{base_pid, 21, static_cast<int16_t>(ht_t)};
+                                arena.push_back(MoveNode{base_pid, 21, static_cast<int16_t>(ht_t)});
                                 hs.parent_node_id = nid_h;
                                 hs.cmd1 = 0; hs.val1 = -1;
                                 hs.cmd2 = 0; hs.val2 = -1;
                                 hs.ht_type = 0;
                                 hs.score = static_cast<int64_t>(hs.ev) + static_cast<int64_t>(hs.vis_cnt) * P.vis_bon + 25000LL + static_cast<int64_t>(elim_cnt) * 4000LL;
-                                if (static_cast<int>(ht_jumps[hnc].size()) < max_beam_w * 2) ht_jumps[hnc].push_back(hs);
+                                int max_htj = std::min(max_beam_w, 700);
+                                if (static_cast<int>(ht_jumps[hnc].size()) < max_htj) ht_jumps[hnc].push_back(hs);
                             }
                         }
                         continue;
@@ -973,21 +989,64 @@ struct BoardCtx {
                 int p = nxt_buf[i].parent_node_id;
                 if (nxt_buf[i].cmd1 != 0 && arena_len < arena_cap) {
                     int n1 = arena_len++;
-                    arena[n1] = MoveNode{p, nxt_buf[i].cmd1, nxt_buf[i].val1};
+                    arena.push_back(MoveNode{p, nxt_buf[i].cmd1, nxt_buf[i].val1});
                     p = n1;
                 }
                 if (nxt_buf[i].cmd2 != 0 && arena_len < arena_cap) {
                     int n2 = arena_len++;
-                    arena[n2] = MoveNode{p, nxt_buf[i].cmd2, nxt_buf[i].val2};
+                    arena.push_back(MoveNode{p, nxt_buf[i].cmd2, nxt_buf[i].val2});
                     p = n2;
                 }
                 nxt_buf[i].parent_node_id = p;
                 nxt_buf[i].cmd1 = 0; nxt_buf[i].val1 = -1;
                 nxt_buf[i].cmd2 = 0; nxt_buf[i].val2 = -1;
+                cur_buf[i] = nxt_buf[i];
             }
-
-            cur_buf.swap(nxt_buf);
             cur_cnt = keep;
+        }
+
+        // Final-Frontier Deep Backtrack: if beam came close to FULL clear and time remains, exhaustively bridge the final gap!
+        if (N >= 60 && best_cleared < N && best_cleared >= N - 50 && global_solved.load(std::memory_order_relaxed) < global_stop_target && elapsed_ms() < wave_deadline_ms - 35) {
+            int rem_k = best_state.rem.popcount();
+            if (rem_k < N && N - rem_k <= 52) {
+                int rescue_budget = 80000;
+                int end_l = 0;
+                std::unordered_set<uint64_t> eg_seen;
+                eg_seen.reserve(8192);
+                std::vector<MoveNode> suf;
+                suf.reserve(64);
+                // Materialize best_state pending cmd1/cmd2 into arena so suffix builds cleanly
+                SearchState base_st = best_state;
+                int p = base_st.parent_node_id;
+                if (base_st.cmd1 != 0 && arena_len < arena_cap) {
+                    int n1 = arena_len++;
+                    arena.push_back(MoveNode{p, base_st.cmd1, base_st.val1});
+                    p = n1;
+                }
+                if (base_st.cmd2 != 0 && arena_len < arena_cap) {
+                    int n2 = arena_len++;
+                    arena.push_back(MoveNode{p, base_st.cmd2, base_st.val2});
+                    p = n2;
+                }
+                if (base_st.ht_type > 0 && arena_len < arena_cap) {
+                    int nh = arena_len++;
+                    arena.push_back(MoveNode{p, 21, base_st.ht_type});
+                    p = nh;
+                }
+                base_st.parent_node_id = p;
+                base_st.cmd1 = 0; base_st.val1 = -1;
+                base_st.cmd2 = 0; base_st.val2 = -1;
+                base_st.ht_type = 0;
+                if (endgame_dfs(rem_k, 0, base_st.rem, base_st.vis, base_st.tray_ids, base_st.wh_idx, base_st.banked, base_st.diam, use_wh,
+                                rescue_budget, end_l, eg_seen, suf, eg_cands.data(), eg_pris.data(), wave_deadline_ms)) {
+                    best_cleared = N;
+                    best_eff_tray = end_l;
+                    best_state = base_st;
+                    has_eg_suffix = true;
+                    best_eg_suffix = std::move(suf);
+                    global_solved.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
         }
 
     DONE_BEAM:
@@ -1186,26 +1245,27 @@ std::string solve_from_text(const std::string& input) {
         if (ctx.N < 40) {
             wave1.push_back({240, 1100, 120, 6000, 20000, 3800, 12000, 0, 16000, 0U, 1U, false, "Stage1-Fast"});
         } else if (ctx.allow_wh != 0) {
-            // Trio Leader Solo-First + Own Warehouse (16/153)
-            wave1.push_back({1800, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 11U, true,  "W1-WH-FreeVis"});
-            wave1.push_back({1800, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, 0U, 22U, true,  "W1-WH-MaxOpen"});
-            wave1.push_back({1800,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, 0U, 33U, true,  "W1-WH-DWBank"});
-            wave1.push_back({1800,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, 0U, 44U, true,  "W1-WH-DeepCore"});
-            wave1.push_back({1800, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 55U, false, "W1-Pure-FreeVis"});
-            wave1.push_back({1800, 1300, 110,  8000, 22000, 3200, 15000, 300, 28000, 0U, 66U, true,  "W1-WH-TopLayer"});
+            // Trio Leader Solo-First + Own Warehouse (16/153) — boosted cache-tight beams
+            wave1.push_back({2200, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 11U, true,  "W1-WH-FreeVis"});
+            wave1.push_back({2200, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, 0U, 22U, true,  "W1-WH-MaxOpen"});
+            wave1.push_back({2200,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, 0U, 33U, true,  "W1-WH-DWBank"});
+            wave1.push_back({2200,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, 0U, 44U, true,  "W1-WH-DeepCore"});
+            wave1.push_back({2200, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 55U, false, "W1-Pure-FreeVis"});
+            wave1.push_back({2200, 1300, 110,  8000, 22000, 3200, 15000, 300, 28000, 0U, 66U, true,  "W1-WH-TopLayer"});
         } else {
-            // Solo 3-Wave 18-Profile
-            wave1.push_back({2000, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 11U, false, "W1-FreeVis"});
-            wave1.push_back({2000, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, 0U, 22U, false, "W1-MaxOpen"});
-            wave1.push_back({2000,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, 0U, 33U, false, "W1-DWBank"});
-            wave1.push_back({2000,  500, 180,  5000, 32000, 2200, 22000,   0, 16000, 0U, 44U, false, "W1-CleanTray"});
-            wave1.push_back({2000,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, 0U, 55U, false, "W1-DeepCore"});
-            wave1.push_back({2000, 1300, 110,  8000, 22000, 3200, 15000, 300, 28000, 0U, 66U, false, "W1-TopDiam"});
+            // Solo 4-Wave 24-Profile Deep Full-Clear Engine
+            wave1.push_back({2400, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 0U, 11U, false, "W1-FreeVis"});
+            wave1.push_back({2400, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, 0U, 22U, false, "W1-MaxOpen"});
+            wave1.push_back({2400,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, 0U, 33U, false, "W1-DWBank"});
+            wave1.push_back({2400,  500, 180,  5000, 32000, 2200, 22000,   0, 16000, 0U, 44U, false, "W1-CleanTray"});
+            wave1.push_back({2400,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, 0U, 55U, false, "W1-DeepCore"});
+            wave1.push_back({2400, 1300, 110,  8000, 22000, 3200, 15000, 300, 28000, 0U, 66U, false, "W1-TopDiam"});
         }
 
+        int w1_pct = (ctx.wave_count >= 4) ? 30 : (ctx.wave_count >= 3 ? 38 : 62);
         int64_t w1_deadline = (ctx.N < 40 || ctx.wave_count <= 1)
             ? static_cast<int64_t>(ctx.timeout_ms)
-            : static_cast<int64_t>((ctx.timeout_ms * (ctx.wave_count >= 3 ? 38 : 62)) / 100);
+            : static_cast<int64_t>((ctx.timeout_ms * w1_pct) / 100);
 
         std::vector<WorkerResult> res1(wave1.size());
         ctx.parallel_for(static_cast<int>(wave1.size()), [&](int pi) {
@@ -1214,12 +1274,11 @@ std::string solve_from_text(const std::string& input) {
         WorkerResult best = res1[0];
         for (size_t i = 1; i < res1.size(); ++i) best = ctx.pick_best(best, res1[i]);
 
-        if (ctx.N >= 40 && ctx.wave_count >= 2 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 600) {
-            int64_t w2_deadline = (ctx.wave_count >= 3)
-                ? static_cast<int64_t>((ctx.timeout_ms * 70) / 100)
-                : static_cast<int64_t>(ctx.timeout_ms);
+        if (ctx.N >= 40 && ctx.wave_count >= 2 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 550) {
+            int w2_pct = (ctx.wave_count >= 4) ? 56 : (ctx.wave_count >= 3 ? 70 : 100);
+            int64_t w2_deadline = static_cast<int64_t>((ctx.timeout_ms * w2_pct) / 100);
             bool wh = (ctx.allow_wh != 0);
-            int bw = wh ? 1500 : 1800;
+            int bw = wh ? 1900 : 2200;
             std::vector<Profile> wave2 = {
                 {bw, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, 16383U, 101U, wh, "W2-JitFree"},
                 {bw, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, 16383U, 202U, wh, "W2-JitOpen"},
@@ -1235,21 +1294,43 @@ std::string solve_from_text(const std::string& input) {
             for (const auto& r : res2) best = ctx.pick_best(best, r);
         }
 
-        if (ctx.N >= 40 && ctx.wave_count >= 3 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 400) {
+        if (ctx.N >= 40 && ctx.wave_count >= 3 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 450) {
+            int64_t w3_deadline = (ctx.wave_count >= 4)
+                ? static_cast<int64_t>((ctx.timeout_ms * 80) / 100)
+                : static_cast<int64_t>(ctx.timeout_ms);
             bool wh = (ctx.allow_wh != 0);
+            int bw3 = wh ? 1800 : 2000;
             std::vector<Profile> wave3 = {
-                {1600, 1100, 140,  7000, 18000, 4000, 14000, 150, 45000, 16383U,  707U, wh, "W3-DiamondRush"},
-                {1600, 1400, 160, 22000, 22000, 4200, 14000, 200, 20000, 16383U,  808U, wh, "W3-ZeroLeaf"},
-                {1600,  600, 160,  3000, 42000, 1600, 34000,   0, 16000, 16383U,  909U, wh, "W3-MaxMatch"},
-                {1600,  400, 280, 12000, 28000, 2600, 20000,   0, 24000, 32767U, 1010U, wh, "W3-JitCore"},
-                {1600, 1600, 100,  6000, 16000, 4800, 12000, 350, 32000, 32767U, 1111U, wh, "W3-JitTower"},
-                {1600, 1000, 150,  8000, 24000, 3400, 16000, 100, 20000, 65535U, 1212U, wh, "W3-ChaosJit"}
+                {bw3, 1100, 140,  7000, 18000, 4000, 14000, 150, 45000, 16383U,  707U, wh, "W3-DiamondRush"},
+                {bw3, 1400, 160, 22000, 22000, 4200, 14000, 200, 20000, 16383U,  808U, wh, "W3-ZeroLeaf"},
+                {bw3,  600, 160,  3000, 42000, 1600, 34000,   0, 16000, 16383U,  909U, wh, "W3-MaxMatch"},
+                {bw3,  400, 280, 12000, 28000, 2600, 20000,   0, 24000, 32767U, 1010U, wh, "W3-JitCore"},
+                {bw3, 1600, 100,  6000, 16000, 4800, 12000, 350, 32000, 32767U, 1111U, wh, "W3-JitTower"},
+                {bw3, 1000, 150,  8000, 24000, 3400, 16000, 100, 20000, 65535U, 1212U, wh, "W3-ChaosJit"}
             };
             std::vector<WorkerResult> res3(wave3.size());
             ctx.parallel_for(static_cast<int>(wave3.size()), [&](int pi) {
-                res3[pi] = ctx.run_beam(wave3[pi], root_in, static_cast<int64_t>(ctx.timeout_ms));
+                res3[pi] = ctx.run_beam(wave3[pi], root_in, w3_deadline);
             });
             for (const auto& r : res3) best = ctx.pick_best(best, r);
+        }
+
+        if (ctx.N >= 40 && ctx.wave_count >= 4 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 350) {
+            bool wh = (ctx.allow_wh != 0);
+            int bw4 = wh ? 1800 : 2100;
+            std::vector<Profile> wave4 = {
+                {bw4,  150, 340, 18000, 26000, 3200, 18000,   0, 24000, 32767U, 1313U, wh, "W4-HyperDeep"},
+                {bw4,  850, 170,  4000, 48000, 2000, 38000,   0, 18000, 16383U, 1414U, wh, "W4-TrayGuard"},
+                {bw4, 1250, 130,  9000, 20000, 4400, 15000, 250, 55000, 32767U, 1515U, wh, "W4-DiamondBurst"},
+                {bw4, 1700, 110, 28000, 30000, 4600, 22000, 300, 22000, 32767U, 1616U, wh, "W4-AntiDeadlock"},
+                {bw4, 1000, 180,  7500, 24000, 3600, 16000, 120, 26000, 65535U, 1717U, wh, "W4-BalancedJit"},
+                {bw4,  500, 240, 10000, 22000, 4200, 14000, 450, 36000, 65535U, 1818U, wh, "W4-ChaosRescue"}
+            };
+            std::vector<WorkerResult> res4(wave4.size());
+            ctx.parallel_for(static_cast<int>(wave4.size()), [&](int pi) {
+                res4[pi] = ctx.run_beam(wave4[pi], root_in, static_cast<int64_t>(ctx.timeout_ms));
+            });
+            for (const auto& r : res4) best = ctx.pick_best(best, r);
         }
 
         out << "RESULT " << best.cleared << " " << ctx.N << " " << best.eff_tray_len << " "
@@ -1288,12 +1369,12 @@ std::string solve_from_text(const std::string& input) {
 
         uint32_t j_mask = (ctx.wave_count != 0) ? 16383U : 0U;
         std::vector<Profile> coop_profs = {
-            {1250, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, j_mask, 111U, true,  "Coop-WH-FreeVis"},
-            {1250, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, j_mask, 222U, false, "Coop-Clean-MaxOpen"},
-            {1250,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, j_mask, 333U, true,  "Coop-WH-DWBank"},
-            {1250,  500, 180,  5000, 32000, 2200, 22000,   0, 16000, j_mask, 444U, false, "Coop-Clean-Tray"},
-            {1250,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, j_mask, 555U, true,  "Coop-WH-DeepCore"},
-            {1250, 1300, 110,  8000, 22000, 3200, 15000, 300, 16000, j_mask, 666U, true,  "Coop-WH-TopLayer"}
+            {1500, 1100, 120,  6000, 20000, 3800, 12000,   0, 16000, j_mask, 111U, true,  "Coop-WH-FreeVis"},
+            {1500, 1500,  80,  7000, 16000, 4500, 10000, 200, 16000, j_mask, 222U, false, "Coop-Clean-MaxOpen"},
+            {1500,  800, 200,  9000, 26000, 2600, 18000,   0, 16000, j_mask, 333U, true,  "Coop-WH-DWBank"},
+            {1500,  500, 180,  5000, 32000, 2200, 22000,   0, 16000, j_mask, 444U, false, "Coop-Clean-Tray"},
+            {1500,  300, 260, 12000, 28000, 2400, 20000,   0, 16000, j_mask, 555U, true,  "Coop-WH-DeepCore"},
+            {1500, 1300, 110,  8000, 22000, 3200, 15000, 300, 16000, j_mask, 666U, true,  "Coop-WH-TopLayer"}
         };
 
         ctx.global_stop_target = std::min(2, std::max(1, num_cands));

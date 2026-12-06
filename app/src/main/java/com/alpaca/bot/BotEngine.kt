@@ -1,5 +1,6 @@
 package com.alpaca.bot
 
+import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.*
@@ -295,7 +296,7 @@ class WsSession(
     }
 }
 
-class BotEngine(private val cfg: BotConfig) {
+class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null) {
 
     companion object {
         @Volatile var sessionSoloCalMs: Double = 0.0
@@ -345,6 +346,7 @@ class BotEngine(private val cfg: BotConfig) {
         @Volatile var uiTotal: Int = 0
         @Volatile var plannedCleared: Int = 0
         @Volatile var plannedIsFull: Boolean = false
+        @Volatile var planProfile: String = ""
         val uiRemByType = ConcurrentHashMap<Int, Int>()
         val uiBlockTypeById = ConcurrentHashMap<String, Int>()
 
@@ -385,6 +387,7 @@ class BotEngine(private val cfg: BotConfig) {
             uiTotal = blocks.size
             plannedCleared = 0
             plannedIsFull = false
+            planProfile = ""
             uiRemByType.clear()
             uiBlockTypeById.clear()
             for (b in blocks) {
@@ -479,20 +482,112 @@ class BotEngine(private val cfg: BotConfig) {
         }
     }
 
+
+    private fun toSavedCmds(list: List<ActionCmd>?): List<SavedCmd> {
+        if (list.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<SavedCmd>(list.size)
+        for (c in list) {
+            when (c) {
+                is ActionCmd.Touch -> out.add(SavedCmd("T", c.blockId, 0, c.uid))
+                is ActionCmd.WhPush -> out.add(SavedCmd("P", c.blockId, 0, c.uid))
+                is ActionCmd.WhPull -> out.add(SavedCmd("U", c.blockId, 0, c.uid))
+                is ActionCmd.HotTime -> out.add(SavedCmd("H", "", c.blockType, c.uid, c.fallbacks))
+                is ActionCmd.Prop -> out.add(SavedCmd("R", c.propId, 0, c.uid))
+                is ActionCmd.HoldFinal153 -> { /* final 153 already stored in heldSeq */ }
+            }
+        }
+        return out
+    }
+
+    private fun fromSavedCmds(list: List<SavedCmd>): List<ActionCmd> {
+        val out = ArrayList<ActionCmd>(list.size)
+        for (c in list) {
+            when (c.kind) {
+                "T" -> out.add(ActionCmd.Touch(c.strVal, c.uid))
+                "P" -> out.add(ActionCmd.WhPush(c.strVal, c.uid))
+                "U" -> out.add(ActionCmd.WhPull(c.strVal, c.uid))
+                "H" -> out.add(ActionCmd.HotTime(c.intVal, c.uid, c.fallbacks))
+                "R" -> out.add(ActionCmd.Prop(c.strVal, c.uid))
+            }
+        }
+        return out
+    }
+
+    private fun saveCheckpoint(mCtx: MatchContext, remaining: List<ActionCmd>, stageOverride: String? = null) {
+        val ctx = appCtx ?: return
+        if (mCtx.rid <= 0L || mCtx.uiTotal <= 0) return
+        val cp = MatchCheckpoint(
+            rid = mCtx.rid,
+            startMs = mCtx.startMs,
+            serverAheadMs = mCtx.serverAheadMs,
+            gamerCount = mCtx.gamerCount,
+            roomMode = mCtx.roomMode,
+            stageBadge = stageOverride ?: mCtx.uiStageBadge,
+            uiCleared = mCtx.uiCleared,
+            uiTotal = mCtx.uiTotal,
+            plannedCleared = mCtx.plannedCleared,
+            plannedIsFull = mCtx.plannedIsFull,
+            planProfile = mCtx.planProfile,
+            propFired = mCtx.propFired,
+            heldFired = mCtx.heldFired,
+            remainingCmds = toSavedCmds(remaining),
+            heldSeq = toSavedCmds(mCtx.heldSeq),
+            savedAtMs = System.currentTimeMillis()
+        )
+        MatchCheckpointPrefs.save(ctx, cp)
+    }
+
+    private fun clearCheckpoint() {
+        val ctx = appCtx ?: return
+        MatchCheckpointPrefs.clear(ctx)
+    }
+
     fun start(
         scope: CoroutineScope,
         onStatusUpdate: (String, Int, Int) -> Unit,
-        onMatchAutoStop: (String) -> Unit
+        onMatchAutoStop: (String) -> Unit,
+        resumeCheckpoint: MatchCheckpoint? = null
     ) {
         if (!running.compareAndSet(false, true)) return
         autoStopTriggered.set(false)
         statusCallback = onStatusUpdate
         autoStopCallback = onMatchAutoStop
         BotLogBus.setRunning(true)
+        appCtx?.let { MatchCheckpointPrefs.markEngineRunning(it, true) }
 
         rootJob = scope.launch(Dispatchers.IO) {
             try {
                 val modeName = if (cfg.isTrioMode) "Trio Co-op" else "Solo"
+                if (resumeCheckpoint != null) {
+                    val pStat = if (resumeCheckpoint.plannedTotalOk()) {
+                        if (resumeCheckpoint.plannedIsFull) "FULL" else "PARTIAL"
+                    } else ""
+                    val pct = if (resumeCheckpoint.uiTotal > 0) {
+                        ((resumeCheckpoint.uiCleared * 100) / resumeCheckpoint.uiTotal).coerceIn(0, 100)
+                    } else 0
+                    BotLogBus.updateProgress(
+                        stageBadge = resumeCheckpoint.stageBadge,
+                        headline = "Resuming Match...",
+                        detail = "Restoring ${resumeCheckpoint.uiCleared}/${resumeCheckpoint.uiTotal} blocks...",
+                        clearedBlocks = resumeCheckpoint.uiCleared,
+                        totalBlocks = resumeCheckpoint.uiTotal,
+                        percent = pct,
+                        isCompleted = false,
+                        planStatus = pStat,
+                        plannedBlocks = resumeCheckpoint.plannedCleared,
+                        planProfile = resumeCheckpoint.planProfile
+                    )
+                    pushNotificationUpdate(
+                        "Resuming • ${resumeCheckpoint.uiCleared}/${resumeCheckpoint.uiTotal} blocks ($pct%)",
+                        resumeCheckpoint.uiCleared,
+                        resumeCheckpoint.uiTotal,
+                        force = true
+                    )
+                    NtpClock.sync()
+                    runResumeFromCheckpoint(resumeCheckpoint)
+                    return@launch
+                }
+
                 BotLogBus.updateProgress(
                     stageBadge = "WAITING",
                     headline = "Connecting...",
@@ -500,7 +595,10 @@ class BotEngine(private val cfg: BotConfig) {
                     clearedBlocks = 0,
                     totalBlocks = 0,
                     percent = 0,
-                    isCompleted = false
+                    isCompleted = false,
+                    planStatus = "",
+                    plannedBlocks = 0,
+                    planProfile = ""
                 )
                 pushNotificationUpdate("Connecting ($modeName)...", 0, 0, force = true)
                 NtpClock.sync()
@@ -554,6 +652,7 @@ class BotEngine(private val cfg: BotConfig) {
     fun stop(preserveCompletedState: Boolean = false) {
         if (preserveCompletedState) autoStopTriggered.set(true)
         running.set(false)
+        clearCheckpoint()
         rootJob?.cancel()
         stopAllSessions()
         BotLogBus.setRunning(false)
@@ -574,6 +673,7 @@ class BotEngine(private val cfg: BotConfig) {
     private fun triggerAutoStopAfterCompletion(summaryText: String) {
         if (!autoStopTriggered.compareAndSet(false, true)) return
         running.set(false)
+        clearCheckpoint()
         BotLogBus.setRunning(false)
         BotLogBus.setStatus("Match Complete ✓")
         autoStopCallback?.invoke(summaryText)
@@ -583,6 +683,72 @@ class BotEngine(private val cfg: BotConfig) {
         for (s in activeSessions) s.close()
         activeSessions.clear()
         matchMap.clear()
+    }
+
+    private fun MatchCheckpoint.plannedTotalOk(): Boolean = uiTotal > 0 && plannedCleared > 0
+
+    private suspend fun runResumeFromCheckpoint(cp: MatchCheckpoint) {
+        val leaderCred = AccountCred("LEADER", cfg.leaderUid, cfg.leaderSecret)
+        val sess = WsSession(leaderCred, cfg.wsUrl, httpClient)
+        activeSessions.add(sess)
+        sess.rid = cp.rid
+
+        val mCtx = getMatch(cp.rid)
+        mCtx.startMs = cp.startMs
+        mCtx.serverAheadMs = cp.serverAheadMs
+        mCtx.gamerCount = cp.gamerCount
+        mCtx.roomMode = cp.roomMode
+        mCtx.uiStageBadge = cp.stageBadge
+        mCtx.uiStageTitle = if (cp.stageBadge == "FINISHING") "Hold 45s" else "Stage 2"
+        mCtx.uiCleared = cp.uiCleared
+        mCtx.uiTotal = cp.uiTotal
+        mCtx.plannedCleared = cp.plannedCleared
+        mCtx.plannedIsFull = cp.plannedIsFull
+        mCtx.planProfile = cp.planProfile
+        mCtx.propFired = cp.propFired
+        mCtx.heldFired = cp.heldFired
+        mCtx.heldSeq = fromSavedCmds(cp.heldSeq).ifEmpty { null }
+        mCtx.soloS2Started = true
+        mCtx.soloS2Rem = fromSavedCmds(cp.remainingCmds)
+
+        BotLogBus.log("Auto-Resumed active match ✓ (${cp.uiCleared}/${cp.uiTotal} blocks)")
+
+        var attempts = 0
+        while (running.get() && attempts < 8) {
+            attempts++
+            if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
+                delay(350L)
+                continue
+            }
+            sess.sendEnterGame(cp.rid, 1500L)
+            val hbJob = CoroutineScope(Dispatchers.IO).launch {
+                while (running.get() && sess.isConnected) {
+                    delay(5000L)
+                    if (!sess.isConnected) break
+                    if (mCtx.pauseOldHb) continue
+                    sess.sendHeartbeat(3000L)
+                }
+            }
+            try {
+                if (mCtx.soloS2Rem.isNotEmpty()) {
+                    val out = fireBurstAndTrack(sess, mCtx.soloS2Rem, mCtx, isPreset = false, trackProgress = true)
+                    if (out is BurstOutcome.Dropped) {
+                        mCtx.soloS2Rem = out.remaining
+                        saveCheckpoint(mCtx, out.remaining)
+                        continue
+                    }
+                    mCtx.soloS2Rem = emptyList()
+                }
+                handlePostStage2Hammer(sess, mCtx)
+                return
+            } catch (_: IOException) {
+                delay(300L)
+            } finally {
+                hbJob.cancel()
+                sess.close()
+            }
+        }
+        clearCheckpoint()
     }
 
     private suspend fun runAccountLoop(cred: AccountCred, isLeader: Boolean) {
@@ -831,19 +997,23 @@ class BotEngine(private val cfg: BotConfig) {
         mCtx.initUiBoard("STAGE 2", "Stage 2", blocks)
 
         val elapsedMs = maxOf(0.0, NtpClock.trueUtcMs() - mCtx.startMs.toDouble())
-        val wireEstMs = blocks.size * 66.0 + 4200.0
+        // 58ms send-to-send pacing frees ~3s extra deep-search budget for Wave 4 full-clear rescue!
+        val wireEstMs = blocks.size * 59.0 + 3600.0
         val targetOff = NtpClock.computeTargetOffsetMs(mCtx.startMs, cfg.targetOffsetMs, getCalMs(mCtx))
-        val availMs = (targetOff - elapsedMs - wireEstMs).toInt().coerceIn(6_500, 16_500)
+        val availMs = (targetOff - elapsedMs - wireEstMs).toInt().coerceIn(7_000, 19_500)
 
         BotLogBus.updateProgress(
             stageBadge = "STAGE 2",
-            headline = "Solving Stage 2...",
-            detail = "Analyzing ${blocks.size} blocks...",
+            headline = "Deep Solving...",
+            detail = "4-Wave C++17 analyzing ${blocks.size} blocks...",
             clearedBlocks = 0,
             totalBlocks = blocks.size,
-            percent = 0
+            percent = 0,
+            planStatus = "",
+            plannedBlocks = 0,
+            planProfile = ""
         )
-        pushNotificationUpdate("Stage 2 • Solving ${blocks.size} blocks...", 0, blocks.size, force = true)
+        pushNotificationUpdate("Stage 2 • Deep solving ${blocks.size} blocks...", 0, blocks.size, force = true)
 
         val res = withContext(Dispatchers.Default) {
             NativeSolver.solveMode0(
@@ -852,7 +1022,7 @@ class BotEngine(private val cfg: BotConfig) {
                 allowWH = false,
                 timeoutMs = availMs,
                 beamMultPct = 100,
-                waveCount = 3,
+                waveCount = 4,
                 maxThreads = cfg.maxThreads
             )
         }
@@ -863,12 +1033,15 @@ class BotEngine(private val cfg: BotConfig) {
         }
 
         val isFull = res.cleared >= blocks.size && res.effTrayLen <= 6
+        val solveSec = String.format(Locale.US, "%.1fs", res.elapsedMs / 1000.0)
         mCtx.plannedCleared = res.cleared
         mCtx.plannedIsFull = isFull
+        mCtx.planProfile = res.profileName
+        val planTag = if (isFull) "FULL" else "PARTIAL"
         if (isFull) {
-            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${res.cleared}/${blocks.size} blocks) ✓")
+            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${res.cleared}/${blocks.size} blocks) ✓ [${res.profileName} • $solveSec]")
         } else {
-            BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks)")
+            BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks) [${res.profileName} • $solveSec]")
         }
         val allCmds = ArrayList<ActionCmd>(res.moves.size)
         for (mv in res.moves) {
@@ -890,15 +1063,24 @@ class BotEngine(private val cfg: BotConfig) {
 
         BotLogBus.updateProgress(
             stageBadge = "STAGE 2",
-            headline = "Clearing Stage 2",
-            detail = "Clearing ${res.cleared}/${blocks.size} blocks...",
+            headline = if (isFull) "FULL ${res.cleared}/${blocks.size} ✓" else "PARTIAL ${res.cleared}/${blocks.size}",
+            detail = if (isFull) "Full puzzle locked — clearing ${blocks.size} blocks..." else "Partial plan — clearing ${res.cleared}/${blocks.size} blocks...",
             clearedBlocks = 0,
             totalBlocks = blocks.size,
-            percent = 0
+            percent = 0,
+            planStatus = planTag,
+            plannedBlocks = res.cleared,
+            planProfile = res.profileName
         )
-        pushNotificationUpdate("Stage 2 • 0/${blocks.size} blocks (0%)", 0, blocks.size, force = true)
+        pushNotificationUpdate(
+            if (isFull) "FULL ${res.cleared}/${blocks.size} ✓ • Clearing..." else "PARTIAL ${res.cleared}/${blocks.size} • Clearing...",
+            0,
+            blocks.size,
+            force = true
+        )
 
         mCtx.soloS2Rem = allCmds
+        saveCheckpoint(mCtx, allCmds, stageOverride = "STAGE 2")
         val out = fireBurstAndTrack(sess, allCmds, mCtx, isPreset = false, trackProgress = true)
         if (out is BurstOutcome.Dropped) {
             mCtx.soloS2Rem = out.remaining
@@ -957,7 +1139,7 @@ class BotEngine(private val cfg: BotConfig) {
                 allowWH = true,
                 timeoutMs = pass1Ms,
                 beamMultPct = 100,
-                waveCount = 2,
+                waveCount = 3,
                 maxThreads = cfg.maxThreads
             )
         }
@@ -980,13 +1162,26 @@ class BotEngine(private val cfg: BotConfig) {
 
             val verified = verifyLeaderPlan(conv.moves, leaderTopo)
             val soloPlanFull = verified.cleared >= n
+            val profName = res1?.profileName ?: "Trio-Solo"
             mCtx.plannedCleared = verified.cleared
             mCtx.plannedIsFull = soloPlanFull
+            mCtx.planProfile = profName
             if (soloPlanFull) {
-                BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${verified.cleared}/$n blocks) ✓")
+                BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${verified.cleared}/$n blocks) ✓ [$profName]")
             } else {
-                BotLogBus.log("Stage 2 Planned: PARTIAL (${verified.cleared}/$n blocks)")
+                BotLogBus.log("Stage 2 Planned: PARTIAL (${verified.cleared}/$n blocks) [$profName]")
             }
+            BotLogBus.updateProgress(
+                stageBadge = "STAGE 2",
+                headline = if (soloPlanFull) "FULL ${verified.cleared}/$n ✓" else "PARTIAL ${verified.cleared}/$n",
+                detail = if (soloPlanFull) "Full puzzle locked — clearing $n blocks..." else "Partial plan — clearing ${verified.cleared}/$n blocks...",
+                clearedBlocks = 0,
+                totalBlocks = n,
+                percent = 0,
+                planStatus = if (soloPlanFull) "FULL" else "PARTIAL",
+                plannedBlocks = verified.cleared,
+                planProfile = profName
+            )
             val built = buildSegmentsFromVerified(
                 verified = verified,
                 leaderTopo = leaderTopo,
@@ -1094,11 +1289,22 @@ class BotEngine(private val cfg: BotConfig) {
         val coopPlanFull = planResult.cleared >= n
         mCtx.plannedCleared = planResult.cleared
         mCtx.plannedIsFull = coopPlanFull
+        mCtx.planProfile = "Trio-Coop"
         if (coopPlanFull) {
-            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${planResult.cleared}/$n blocks) ✓")
+            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${planResult.cleared}/$n blocks) ✓ [Trio-Coop]")
         } else {
-            BotLogBus.log("Stage 2 Planned: PARTIAL (${planResult.cleared}/$n blocks)")
+            BotLogBus.log("Stage 2 Planned: PARTIAL (${planResult.cleared}/$n blocks) [Trio-Coop]")
         }
+        BotLogBus.updateProgress(
+            stageBadge = "STAGE 2",
+            headline = if (coopPlanFull) "FULL ${planResult.cleared}/$n ✓" else "PARTIAL ${planResult.cleared}/$n",
+            detail = if (coopPlanFull) "Co-op full clear locked — clearing $n blocks..." else "Co-op partial — clearing ${planResult.cleared}/$n blocks...",
+            clearedBlocks = mCtx.uiCleared,
+            totalBlocks = n,
+            planStatus = if (coopPlanFull) "FULL" else "PARTIAL",
+            plannedBlocks = planResult.cleared,
+            planProfile = "Trio-Coop"
+        )
         val acts: List<SupActionSpec> = planResult.supActions
         val kActs: Int = acts.size
         mCtx.supActions = acts
@@ -2117,7 +2323,17 @@ class BotEngine(private val cfg: BotConfig) {
             }
         }
 
-        if (verified.cleared >= n && vMoves.size > 1 && (vMoves.last().kind == "150" || vMoves.last().kind == "153")) {
+        if (verified.cleared >= n && vMoves.size > 2 && vMoves.last().kind == "153" && vMoves[vMoves.size - 2].kind == "150") {
+            // Keep at least 1 real pile block unpicked until 45.22s so WePlay never ends the match early at 39s!
+            val lastWh = vMoves.removeAt(vMoves.lastIndex)
+            val prevTouch = vMoves.removeAt(vMoves.lastIndex)
+            if (prevTouch.val1 in blocks.indices && lastWh.val1 in blocks.indices) {
+                heldSeq = listOf(
+                    ActionCmd.Touch(blocks[prevTouch.val1].id, cfg.leaderUid),
+                    ActionCmd.WhPull(blocks[lastWh.val1].id, cfg.leaderUid)
+                )
+            }
+        } else if (verified.cleared >= n && vMoves.size > 1 && (vMoves.last().kind == "150" || vMoves.last().kind == "153")) {
             val lastMv = vMoves.removeAt(vMoves.lastIndex)
             if (lastMv.val1 in blocks.indices) {
                 val bid = blocks[lastMv.val1].id
@@ -2524,6 +2740,9 @@ class BotEngine(private val cfg: BotConfig) {
                         if (trackProgress) {
                             mCtx.recordUiTouch(cmdItem.blockId)
                             publishBlockProgress(mCtx)
+                            if (!isPreset && (i % 10 == 0 || i == sequence.lastIndex)) {
+                                saveCheckpoint(mCtx, sequence.subList(i + 1, sequence.size))
+                            }
                         }
                     }
                 }
@@ -2681,10 +2900,11 @@ class BotEngine(private val cfg: BotConfig) {
         } else {
             mCtx.uiCleared.coerceAtMost(mCtx.uiTotal)
         }
+        saveCheckpoint(mCtx, emptyList(), stageOverride = "FINISHING")
         BotLogBus.updateProgress(
             stageBadge = "FINISHING",
-            headline = "Holding for Finish",
-            detail = "Timing exact 45s completion...",
+            headline = "Holding for 45s",
+            detail = "Timing exact 45.22s dual-fire...",
             clearedBlocks = heldCleared,
             totalBlocks = mCtx.uiTotal
         )
@@ -2892,13 +3112,15 @@ class BotEngine(private val cfg: BotConfig) {
         }
         BotLogBus.updateProgress(
             stageBadge = "COMPLETE",
-            headline = if (isFull) "Full Puzzle Complete ✓" else "Partial ($finalCleared/$total)",
+            headline = if (isFull) "FULL PUZZLE ✓ ($total/$total)" else "PARTIAL ($finalCleared/$total)",
             detail = if (isFull) "All $total blocks cleared • Auto-stopped" else "Cleared $finalCleared/$total blocks • Auto-stopped",
             clearedBlocks = finalCleared,
             totalBlocks = total,
             percent = finalPct,
             isCompleted = true,
-            sessionWins = wins
+            sessionWins = wins,
+            planStatus = if (total > 0) (if (isFull) "FULL" else "PARTIAL") else "",
+            plannedBlocks = finalCleared
         )
         if (total > 0) {
             if (isFull) {

@@ -8,7 +8,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.URL
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
@@ -18,6 +20,10 @@ object NtpClock {
         "time.google.com",
         "time.cloudflare.com",
         "pool.ntp.org"
+    )
+    private val HTTP_TIME_URLS = listOf(
+        "https://www.google.com/generate_204",
+        "https://1.1.1.1/"
     )
     private const val NTP_EPOCH_OFFSET_SEC = 2208988800L
 
@@ -81,6 +87,31 @@ object NtpClock {
         }
     }
 
+    private fun queryHttpDateFallback(): NtpSample? {
+        for (urlStr in HTTP_TIME_URLS) {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 1500
+                    readTimeout = 1500
+                    useCaches = false
+                }
+                val m1Ns = SystemClock.elapsedRealtimeNanos()
+                conn.connect()
+                val dateMs = conn.date
+                val m2Ns = SystemClock.elapsedRealtimeNanos()
+                conn.disconnect()
+                if (dateMs > 1_700_000_000_000L) {
+                    val rttSec = (m2Ns - m1Ns) / 1_000_000_000.0
+                    // HTTP Date has 1s resolution -> +500ms midpoint + half RTT gives ~+/-250ms UTC lock
+                    val estUtcMs = dateMs.toDouble() + 500.0 + (rttSec * 500.0)
+                    return NtpSample(rttSec, estUtcMs, m2Ns)
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
     suspend fun sync(): Boolean = withContext(Dispatchers.IO) {
         val samples = coroutineScope {
             NTP_HOSTS.map { host ->
@@ -90,7 +121,7 @@ object NtpClock {
             }.awaitAll().filterNotNull()
         }
 
-        val best = samples.minByOrNull { it.rttSec }
+        val best = samples.minByOrNull { it.rttSec } ?: queryHttpDateFallback()
         if (best != null) {
             monoBaseNs = best.monoNs
             utcBaseMs = best.trueUtcMs

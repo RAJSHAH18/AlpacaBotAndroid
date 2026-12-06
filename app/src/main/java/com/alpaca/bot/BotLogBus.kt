@@ -8,17 +8,20 @@ import java.util.Locale
 
 data class MatchProgress(
     val stageBadge: String = "READY",
-    val headline: String = "Ready to Play",
-    val detail: String = "Tap Start to connect and wait for your match",
+    val headline: String = "Ready to Launch",
+    val detail: String = "Tap Launch or open the Floating Widget over WePlay",
     val clearedBlocks: Int = 0,
     val totalBlocks: Int = 0,
     val percent: Int = 0,
     val isCompleted: Boolean = false,
-    val sessionWins: Int = 0
+    val sessionWins: Int = 0,
+    val planStatus: String = "",     // "FULL", "PARTIAL", or ""
+    val plannedBlocks: Int = 0,
+    val planProfile: String = ""
 )
 
 object BotLogBus {
-    private const val MAX_LINES = 80
+    private const val MAX_LINES = 100
     private val lock = Any()
     private val ring = ArrayDeque<String>(MAX_LINES + 5)
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -32,7 +35,7 @@ object BotLogBus {
     private val _progress = MutableStateFlow(MatchProgress())
     val progress: StateFlow<MatchProgress> = _progress
 
-    private val _logs = MutableStateFlow("Ready. Tap Start or use the Floating Widget over WePlay.")
+    private val _logs = MutableStateFlow("Ready. Tap Launch or open the Floating Widget over WePlay.")
     val logs: StateFlow<String> = _logs
 
     fun setRunning(value: Boolean) {
@@ -51,7 +54,10 @@ object BotLogBus {
         totalBlocks: Int = 0,
         percent: Int? = null,
         isCompleted: Boolean = false,
-        sessionWins: Int? = null
+        sessionWins: Int? = null,
+        planStatus: String? = null,
+        plannedBlocks: Int? = null,
+        planProfile: String? = null
     ) {
         val cur = _progress.value
         val pct = percent ?: if (totalBlocks > 0) {
@@ -59,6 +65,11 @@ object BotLogBus {
         } else {
             0
         }
+        val keepPlan = stageBadge == "STAGE 2" || stageBadge == "FINISHING" || stageBadge == "COMPLETE"
+        val effPlanStatus = planStatus ?: if (keepPlan) cur.planStatus else ""
+        val effPlannedBlocks = plannedBlocks ?: if (keepPlan) cur.plannedBlocks else 0
+        val effPlanProfile = planProfile ?: if (keepPlan) cur.planProfile else ""
+
         _progress.value = MatchProgress(
             stageBadge = stageBadge,
             headline = headline,
@@ -67,7 +78,10 @@ object BotLogBus {
             totalBlocks = totalBlocks,
             percent = pct,
             isCompleted = isCompleted,
-            sessionWins = sessionWins ?: cur.sessionWins
+            sessionWins = sessionWins ?: cur.sessionWins,
+            planStatus = effPlanStatus,
+            plannedBlocks = effPlannedBlocks,
+            planProfile = effPlanProfile
         )
     }
 
@@ -90,7 +104,7 @@ object BotLogBus {
     fun clear() {
         synchronized(lock) {
             ring.clear()
-            _logs.value = "Activity cleared. Ready for next match."
+            _logs.value = "Telemetry cleared. Ready for next match."
         }
     }
 }

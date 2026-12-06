@@ -25,10 +25,26 @@
             android:paddingTop="3dp"
             android:paddingEnd="9dp"
             android:paddingBottom="3dp"
-            android:text="WIDGET PINNED"
+            android:text="WIDGET LOCKED"
             android:textColor="#FFFFFF"
             android:textSize="10sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ntExpPlanBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_notif_pill_emerald"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:text="FULL 225/225 ✓"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/ntExpModeBadge"
@@ -96,7 +112,7 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Floating widget locked on screen until manual ✕"
+        android:text="Runs smoothly via HUD even if floating widget hides"
         android:textColor="#CBD5E1"
         android:textSize="12sp" />
 

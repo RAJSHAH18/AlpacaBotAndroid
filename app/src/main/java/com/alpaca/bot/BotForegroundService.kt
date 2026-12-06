@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -46,13 +47,13 @@ object BotEngineController {
     fun onWidgetManuallyClosed(ctx: Context) {
         val appCtx = ctx.applicationContext
         WidgetPrefs.setPinned(appCtx, false)
-        BotForegroundService.cancelWidgetReviveAlarm(appCtx)
         if (BotLogBus.running.value) {
-            // Engine still running without widget -> refresh notification to remove CLOSE WIDGET button
+            // Engine keeps running cleanly via top Notification HUD — NEVER interrupt an active match!
             val p = BotLogBus.progress.value
             BotForegroundService.postProNotif(appCtx, BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, false)
             return
         }
+        BotForegroundService.cancelWidgetReviveAlarm(appCtx)
         stopDirectOnly(preserveCompleted = BotLogBus.progress.value.isCompleted)
         try {
             val i = Intent(appCtx, BotForegroundService::class.java).apply {
@@ -79,6 +80,7 @@ object BotEngineController {
 
     fun stop(ctx: Context, preserveCompleted: Boolean = false) {
         val appCtx = ctx.applicationContext
+        MatchCheckpointPrefs.clear(appCtx)
         stopDirectOnly(preserveCompleted = preserveCompleted)
         try {
             val stopIntent = Intent(appCtx, BotForegroundService::class.java).apply {
@@ -100,7 +102,7 @@ object BotEngineController {
         BotForegroundService.postProNotif(appCtx, "Connecting...", 0, 0, indeterminate = true)
 
         directEngine?.stop(preserveCompletedState = false)
-        directEngine = BotEngine(cfg).also { eng ->
+        directEngine = BotEngine(cfg, appCtx).also { eng ->
             eng.start(
                 scope = fallbackScope,
                 onStatusUpdate = { statusText, cleared, total ->
@@ -152,6 +154,8 @@ class BotForegroundService : Service() {
         const val ACTION_START = "com.alpaca.bot.ACTION_START"
         const val ACTION_STOP = "com.alpaca.bot.ACTION_STOP"
         const val ACTION_KEEP_WIDGET_ALIVE = "com.alpaca.bot.ACTION_KEEP_WIDGET_ALIVE"
+        const val ACTION_RESUME_OR_KEEP_ALIVE = "com.alpaca.bot.ACTION_RESUME_OR_KEEP_ALIVE"
+        const val ACTION_SHOW_WIDGET_FROM_NOTIF = "com.alpaca.bot.ACTION_SHOW_WIDGET_FROM_NOTIF"
         const val ACTION_CLOSE_WIDGET = "com.alpaca.bot.ACTION_CLOSE_WIDGET"
         const val CHANNEL_ID = "alpaca_pro_hud_v4"
         const val NOTIF_ID = 4501
@@ -164,7 +168,7 @@ class BotForegroundService : Service() {
                     "Alpaca Pro Tactical HUD",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "High-contrast live progress HUD and persistent floating widget anchor"
+                    description = "High-contrast live progress HUD and zero-loss match backup"
                     setShowBadge(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
@@ -173,8 +177,9 @@ class BotForegroundService : Service() {
             }
         }
 
-        fun scheduleWidgetReviveAlarm(ctx: Context, delayMs: Long = 600L) {
-            if (!WidgetPrefs.isPinned(ctx)) return
+        fun scheduleWidgetReviveAlarm(ctx: Context, delayMs: Long = 500L) {
+            val needRevive = WidgetPrefs.isPinned(ctx) || MatchCheckpointPrefs.loadFresh(ctx) != null
+            if (!needRevive) return
             try {
                 val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val intent = Intent(ctx, WidgetRestoreReceiver::class.java)
@@ -247,9 +252,15 @@ class BotForegroundService : Service() {
                 else -> prog.percent.coerceIn(0, 100)
             }
 
+            val hasPlanBadge = prog.planStatus.isNotEmpty() && effTotal > 0
+            val planFull = prog.planStatus == "FULL"
+            val compactPlanTxt = if (planFull) "FULL ✓" else "PARTIAL"
+            val expPlanTxt = if (planFull) "FULL ${prog.plannedBlocks}/$effTotal ✓" else "PARTIAL ${prog.plannedBlocks}/$effTotal"
+            val planBgRes = if (planFull) R.drawable.bg_notif_pill_emerald else R.drawable.bg_notif_pill_amber
+
             val compactTitle = when {
-                effTotal > 0 -> "${prog.headline} • $effCleared/$effTotal"
-                !isRunning && widgetOn && prog.stageBadge != "COMPLETE" -> "Floating Widget Active"
+                effTotal > 0 -> "$effCleared/$effTotal blocks"
+                !isRunning && widgetOn && prog.stageBadge != "COMPLETE" -> "Floating Widget Locked"
                 statusLine.isNotBlank() -> statusLine
                 else -> prog.headline
             }
@@ -262,7 +273,7 @@ class BotForegroundService : Service() {
                 else -> prog.headline
             }
             val expDetail = when {
-                !isRunning && widgetOn && prog.stageBadge != "COMPLETE" -> "Tap ▶ START anytime — stays active until manual ✕"
+                !isRunning && widgetOn && prog.stageBadge != "COMPLETE" -> "Tap ▶ START anytime — auto-resumes even without widget"
                 statusLine.isNotBlank() -> statusLine
                 else -> prog.detail
             }
@@ -277,16 +288,30 @@ class BotForegroundService : Service() {
             val compactRv = RemoteViews(ctx.packageName, R.layout.notification_live_compact).apply {
                 setTextViewText(R.id.ntStageBadge, stageBadge)
                 setInt(R.id.ntStageBadge, "setBackgroundResource", badgeBgRes)
+                if (hasPlanBadge) {
+                    setViewVisibility(R.id.ntCompactPlanBadge, View.VISIBLE)
+                    setTextViewText(R.id.ntCompactPlanBadge, compactPlanTxt)
+                    setInt(R.id.ntCompactPlanBadge, "setBackgroundResource", planBgRes)
+                } else {
+                    setViewVisibility(R.id.ntCompactPlanBadge, View.GONE)
+                }
                 setTextViewText(R.id.ntCompactTitle, compactTitle)
                 setTextViewText(R.id.ntCompactMetric, compactMetric)
                 setTextColor(R.id.ntCompactMetric, metricColor)
                 setProgressBar(R.id.ntCompactProgress, 100, pct, indeterminate && effTotal <= 0)
             }
 
-            // Build Strong High-Contrast Expanded RemoteViews with dynamic step pill backgrounds
+            // Build Strong High-Contrast Expanded RemoteViews
             val expandedRv = RemoteViews(ctx.packageName, R.layout.notification_live_expanded).apply {
                 setTextViewText(R.id.ntExpStageBadge, stageBadge)
                 setInt(R.id.ntExpStageBadge, "setBackgroundResource", badgeBgRes)
+                if (hasPlanBadge) {
+                    setViewVisibility(R.id.ntExpPlanBadge, View.VISIBLE)
+                    setTextViewText(R.id.ntExpPlanBadge, expPlanTxt)
+                    setInt(R.id.ntExpPlanBadge, "setBackgroundResource", planBgRes)
+                } else {
+                    setViewVisibility(R.id.ntExpPlanBadge, View.GONE)
+                }
                 setTextViewText(R.id.ntExpModeBadge, modeLabel)
                 setTextViewText(R.id.ntExpWinsBadge, winsLabel)
                 setTextViewText(R.id.ntExpPercent, compactMetric)
@@ -350,7 +375,7 @@ class BotForegroundService : Service() {
                 .setContentTitle("Alpaca Pro")
                 .setContentText(compactTitle)
                 .setOnlyAlertOnce(true)
-                .setOngoing(true) // CRITICAL: keeps foreground priority locked on Vivo/Android!
+                .setOngoing(true)
                 .setSilent(true)
                 .setContentIntent(openPi)
                 .apply {
@@ -383,6 +408,10 @@ class BotForegroundService : Service() {
                 val closeWidgetIntent = Intent(ctx, BotForegroundService::class.java).apply { action = ACTION_CLOSE_WIDGET }
                 val closeWidgetPi = PendingIntent.getService(ctx, 3, closeWidgetIntent, piFlags)
                 builder.addAction(0, "✕ CLOSE WIDGET", closeWidgetPi)
+            } else if (isRunning && FloatingControlOverlay.canDraw(ctx)) {
+                val showWidgetIntent = Intent(ctx, BotForegroundService::class.java).apply { action = ACTION_SHOW_WIDGET_FROM_NOTIF }
+                val showWidgetPi = PendingIntent.getService(ctx, 5, showWidgetIntent, piFlags)
+                builder.addAction(0, "◎ SHOW WIDGET", showWidgetPi)
             }
 
             return builder.build()
@@ -432,7 +461,7 @@ class BotForegroundService : Service() {
         widgetWatchdogJob?.cancel()
         widgetWatchdogJob = serviceScope.launch {
             while (isActive) {
-                delay(25_000L)
+                delay(15_000L)
                 if (WidgetPrefs.isPinned(this@BotForegroundService)) {
                     ensurePinnedWidgetVisible()
                 }
@@ -440,23 +469,78 @@ class BotForegroundService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // CRITICAL: When Android/Vivo kills & restarts START_STICKY service, intent == null!
-        // Restore the pinned widget cleanly instead of falsely starting or dying!
-        if (intent == null) {
-            if (WidgetPrefs.isPinned(this)) {
-                ensurePinnedWidgetVisible()
-                startAsForeground("Floating widget active", 0, 0, indeterminate = false)
-                return START_STICKY
-            } else {
+    private fun launchEngine(resumeCp: MatchCheckpoint? = null): Int {
+        val cfg = BotConfig.load(this)
+        if (cfg.leaderUid <= 0L || cfg.leaderSecret.isBlank()) {
+            if (!WidgetPrefs.isPinned(this) && !FloatingControlOverlay.isShowing) {
                 stopEngineAndSelf(completed = false)
                 return START_NOT_STICKY
             }
+            startAsForeground("Enter UID & Secret first", 0, 0, indeterminate = false)
+            return START_STICKY
+        }
+
+        val initLine = if (resumeCp != null) "Resuming match..." else "Connecting..."
+        startAsForeground(initLine, resumeCp?.uiCleared ?: 0, resumeCp?.uiTotal ?: 0, indeterminate = resumeCp == null)
+        acquireWakeLock()
+
+        engine?.stop(preserveCompletedState = false)
+        engine = BotEngine(cfg, applicationContext).also { eng ->
+            eng.start(
+                scope = serviceScope,
+                onStatusUpdate = { statusText, cleared, total ->
+                    BotLogBus.setStatus(statusText)
+                    val indet = (total <= 0) && (
+                        statusText.contains("Connecting") ||
+                            statusText.contains("Solving") ||
+                            statusText.contains("Planning")
+                        )
+                    postProNotif(this, statusText, cleared, total, indeterminate = indet)
+                },
+                onMatchAutoStop = { summaryText ->
+                    engine?.stop(preserveCompletedState = true)
+                    engine = null
+                    releaseWakeLock()
+                    if (WidgetPrefs.isPinned(this) || FloatingControlOverlay.isShowing) {
+                        ensurePinnedWidgetVisible()
+                        val p = BotLogBus.progress.value
+                        postProNotif(this, summaryText, p.clearedBlocks, p.totalBlocks, indeterminate = false)
+                    } else {
+                        stopEngineAndSelf(completed = true)
+                    }
+                },
+                resumeCheckpoint = resumeCp
+            )
+        }
+        return START_STICKY
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // CRITICAL: When Android/Vivo kills & restarts START_STICKY service (intent == null) OR WidgetRestoreReceiver fires:
+        // 1. If a fresh mid-match checkpoint exists -> AUTO-RESUME match immediately (even without floating widget)!
+        // 2. Restore pinned floating widget seamlessly synced to live progress!
+        if (intent == null || intent.action == ACTION_RESUME_OR_KEEP_ALIVE) {
+            ensurePinnedWidgetVisible()
+            val cp = if (!BotLogBus.running.value) MatchCheckpointPrefs.loadFresh(this) else null
+            if (cp != null) {
+                return launchEngine(resumeCp = cp)
+            }
+            if (WidgetPrefs.isPinned(this)) {
+                startAsForeground("Floating widget active", 0, 0, indeterminate = false)
+                return START_STICKY
+            }
+            stopEngineAndSelf(completed = false)
+            return START_NOT_STICKY
         }
 
         when (intent.action) {
             ACTION_KEEP_WIDGET_ALIVE -> {
                 ensurePinnedWidgetVisible()
+                // Also auto-resume if an active checkpoint survived an unexpected kill!
+                val cp = if (!BotLogBus.running.value) MatchCheckpointPrefs.loadFresh(this) else null
+                if (cp != null) {
+                    return launchEngine(resumeCp = cp)
+                }
                 if (!BotLogBus.running.value) {
                     startAsForeground("Floating widget active", 0, 0, indeterminate = false)
                 } else {
@@ -465,20 +549,31 @@ class BotForegroundService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_SHOW_WIDGET_FROM_NOTIF -> {
+                if (FloatingControlOverlay.canDraw(this)) {
+                    WidgetPrefs.setPinned(this, true)
+                    ensurePinnedWidgetVisible()
+                }
+                val p = BotLogBus.progress.value
+                startAsForeground(BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, indeterminate = false)
+                return START_STICKY
+            }
             ACTION_CLOSE_WIDGET -> {
                 WidgetPrefs.setPinned(this, false)
-                cancelWidgetReviveAlarm(this)
                 mainHandler.post { FloatingControlOverlay.hideInternalOnly() }
                 if (!BotLogBus.running.value) {
+                    cancelWidgetReviveAlarm(this)
                     stopEngineAndSelf(completed = BotLogBus.progress.value.isCompleted)
                     return START_NOT_STICKY
                 } else {
+                    // Match is active! Keep engine + top Notification HUD running to completion without widget!
                     val p = BotLogBus.progress.value
-                    postProNotif(this, BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, false)
+                    startAsForeground(BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, indeterminate = false)
                     return START_STICKY
                 }
             }
             ACTION_STOP -> {
+                MatchCheckpointPrefs.clear(this)
                 engine?.stop(preserveCompletedState = false)
                 engine = null
                 releaseWakeLock()
@@ -492,46 +587,8 @@ class BotForegroundService : Service() {
                 }
             }
             ACTION_START -> {
-                val cfg = BotConfig.load(this)
-                if (cfg.leaderUid <= 0L || cfg.leaderSecret.isBlank()) {
-                    if (!WidgetPrefs.isPinned(this) && !FloatingControlOverlay.isShowing) {
-                        stopEngineAndSelf(completed = false)
-                        return START_NOT_STICKY
-                    }
-                    startAsForeground("Enter UID & Secret first", 0, 0, indeterminate = false)
-                    return START_STICKY
-                }
-                startAsForeground("Connecting...", 0, 0, indeterminate = true)
-                acquireWakeLock()
-
-                engine?.stop(preserveCompletedState = false)
-                engine = BotEngine(cfg).also { eng ->
-                    eng.start(
-                        scope = serviceScope,
-                        onStatusUpdate = { statusText, cleared, total ->
-                            BotLogBus.setStatus(statusText)
-                            val indet = (total <= 0) && (
-                                statusText.contains("Connecting") ||
-                                    statusText.contains("Solving") ||
-                                    statusText.contains("Planning")
-                                )
-                            postProNotif(this, statusText, cleared, total, indeterminate = indet)
-                        },
-                        onMatchAutoStop = { summaryText ->
-                            engine?.stop(preserveCompletedState = true)
-                            engine = null
-                            releaseWakeLock()
-                            if (WidgetPrefs.isPinned(this) || FloatingControlOverlay.isShowing) {
-                                ensurePinnedWidgetVisible()
-                                val p = BotLogBus.progress.value
-                                postProNotif(this, summaryText, p.clearedBlocks, p.totalBlocks, indeterminate = false)
-                            } else {
-                                stopEngineAndSelf(completed = true)
-                            }
-                        }
-                    )
-                }
-                return START_STICKY
+                MatchCheckpointPrefs.clear(this)
+                return launchEngine(resumeCp = null)
             }
         }
         return START_STICKY
@@ -575,11 +632,9 @@ class BotForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // On Vivo/Xiaomi/Oppo, swiping from Recents can kill the process even with stopWithTask=false.
-        // If widget is pinned, schedule an immediate 500ms self-revive so it NEVER disappears until manual ✕!
-        if (WidgetPrefs.isPinned(this)) {
-            scheduleWidgetReviveAlarm(this, delayMs = 500L)
-        } else if (!BotLogBus.running.value) {
+        if (WidgetPrefs.isPinned(this) || BotLogBus.running.value || MatchCheckpointPrefs.loadFresh(this) != null) {
+            scheduleWidgetReviveAlarm(this, delayMs = 450L)
+        } else {
             stopEngineAndSelf(completed = false)
         }
         super.onTaskRemoved(rootIntent)
@@ -587,12 +642,13 @@ class BotForegroundService : Service() {
 
     override fun onDestroy() {
         widgetWatchdogJob?.cancel()
-        engine?.stop(preserveCompletedState = BotLogBus.progress.value.isCompleted)
+        val hasCheckpoint = MatchCheckpointPrefs.loadFresh(this) != null
+        // Do NOT clear checkpoint on unexpected OS kill — only cancel coroutines so revival resumes cleanly!
         releaseWakeLock()
-        if (WidgetPrefs.isPinned(this)) {
-            // Unexpected OS kill while widget was NOT manually closed -> revive immediately!
-            scheduleWidgetReviveAlarm(this, delayMs = 700L)
+        if (WidgetPrefs.isPinned(this) || hasCheckpoint) {
+            scheduleWidgetReviveAlarm(this, delayMs = 550L)
         } else {
+            engine?.stop(preserveCompletedState = BotLogBus.progress.value.isCompleted)
             cancelAllNotifs(this)
         }
         serviceScope.cancel()

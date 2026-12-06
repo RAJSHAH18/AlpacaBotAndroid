@@ -1000,7 +1000,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         // 58ms send-to-send pacing frees ~3s extra deep-search budget for Wave 4 full-clear rescue!
         val wireEstMs = blocks.size * 59.0 + 3600.0
         val targetOff = NtpClock.computeTargetOffsetMs(mCtx.startMs, cfg.targetOffsetMs, getCalMs(mCtx))
-        val availMs = (targetOff - elapsedMs - wireEstMs).toInt().coerceIn(7_000, 19_500)
+        val availMs = (targetOff - elapsedMs - wireEstMs).toInt().coerceIn(6_500, 16_500)
 
         BotLogBus.updateProgress(
             stageBadge = "STAGE 2",
@@ -1039,9 +1039,9 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         mCtx.planProfile = res.profileName
         val planTag = if (isFull) "FULL" else "PARTIAL"
         if (isFull) {
-            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${res.cleared}/${blocks.size} blocks) ✓ [${res.profileName} • $solveSec]")
+            BotLogBus.log("Stage 2 Planned: FULL PUZZLE (${res.cleared}/${blocks.size} blocks) ✓ [${res.profileName} • $solveSec • B${res.avgBeam}]")
         } else {
-            BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks) [${res.profileName} • $solveSec]")
+            BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks) [${res.profileName} • $solveSec • B${res.avgBeam}]")
         }
         val allCmds = ArrayList<ActionCmd>(res.moves.size)
         for (mv in res.moves) {

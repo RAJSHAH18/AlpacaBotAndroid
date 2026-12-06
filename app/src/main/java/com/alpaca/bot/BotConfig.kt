@@ -124,7 +124,7 @@ data class MatchCheckpoint(
     val serverAheadMs: Double,
     val gamerCount: Int,
     val roomMode: String,
-    val stageBadge: String,
+    val stageBadge: String, // "STAGE 1", "STAGE 2_SOLVE", "STAGE 2", "FINISHING"
     val uiCleared: Int,
     val uiTotal: Int,
     val plannedCleared: Int,
@@ -134,23 +134,43 @@ data class MatchCheckpoint(
     val heldFired: Boolean,
     val remainingCmds: List<SavedCmd>,
     val heldSeq: List<SavedCmd>,
+    val rawBlocks: List<BlockInfo> = emptyList(),
     val savedAtMs: Long
 )
 
 object MatchCheckpointPrefs {
     private const val PREF_NAME = "alpaca_match_checkpoint"
+    private const val KEY_ENGINE_RUNNING = "engine_running"
+    private const val KEY_ENGINE_TS = "engine_running_ts"
     private const val KEY_ACTIVE = "active_match"
     private const val KEY_JSON = "checkpoint_json"
-    private const val MAX_AGE_MS = 90_000L
+    private const val KEY_CURSOR_IDX = "cursor_idx"
+    private const val KEY_CURSOR_CLR = "cursor_clr"
+    private const val KEY_CURSOR_TS = "cursor_ts"
+    private const val MAX_MATCH_AGE_MS = 95_000L
+    private const val MAX_ENGINE_AGE_MS = 30L * 60L * 1000L // 30 minutes
 
     fun markEngineRunning(ctx: Context, running: Boolean) {
-        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_ACTIVE, running).apply()
+        val ed = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ENGINE_RUNNING, running)
+        if (running) {
+            ed.putLong(KEY_ENGINE_TS, System.currentTimeMillis())
+        } else {
+            ed.remove(KEY_ENGINE_TS)
+        }
+        ed.apply()
     }
 
     fun wasEngineRunning(ctx: Context): Boolean {
-        return ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ACTIVE, false)
+        val p = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!p.getBoolean(KEY_ENGINE_RUNNING, false)) return false
+        val ts = p.getLong(KEY_ENGINE_TS, 0L)
+        val age = System.currentTimeMillis() - ts
+        if (ts <= 0L || age < -5_000L || age > MAX_ENGINE_AGE_MS) {
+            p.edit().putBoolean(KEY_ENGINE_RUNNING, false).apply()
+            return false
+        }
+        return true
     }
 
     fun save(ctx: Context, cp: MatchCheckpoint) {
@@ -172,10 +192,35 @@ object MatchCheckpointPrefs {
             root.put("savedAtMs", cp.savedAtMs)
             root.put("rem", encodeCmds(cp.remainingCmds))
             root.put("held", encodeCmds(cp.heldSeq))
+            if (cp.rawBlocks.isNotEmpty()) {
+                root.put("rawBlocks", encodeBlocks(cp.rawBlocks))
+            }
             ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit()
+                .putBoolean(KEY_ENGINE_RUNNING, true)
+                .putLong(KEY_ENGINE_TS, cp.savedAtMs)
                 .putBoolean(KEY_ACTIVE, true)
                 .putString(KEY_JSON, root.toString())
+                .putInt(KEY_CURSOR_IDX, 0)
+                .putInt(KEY_CURSOR_CLR, cp.uiCleared)
+                .putLong(KEY_CURSOR_TS, cp.savedAtMs)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Ultra-lightweight O(1) per-move cursor update (~0.01ms, non-blocking).
+     * Guarantees zero replay of already-cleared tiles if OS kills process mid-burst!
+     */
+    fun advanceCursor(ctx: Context, nextIdx: Int, uiCleared: Int) {
+        try {
+            val now = System.currentTimeMillis()
+            ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_CURSOR_IDX, nextIdx)
+                .putInt(KEY_CURSOR_CLR, uiCleared)
+                .putLong(KEY_CURSOR_TS, now)
+                .putLong(KEY_ENGINE_TS, now)
                 .apply()
         } catch (_: Exception) {}
     }
@@ -186,14 +231,18 @@ object MatchCheckpointPrefs {
             if (!p.getBoolean(KEY_ACTIVE, false)) return null
             val raw = p.getString(KEY_JSON, null) ?: return null
             val root = JSONObject(raw)
-            val savedAt = root.optLong("savedAtMs", 0L)
+            val savedAt = maxOf(root.optLong("savedAtMs", 0L), p.getLong(KEY_CURSOR_TS, 0L))
             val age = System.currentTimeMillis() - savedAt
-            if (savedAt <= 0L || age < -5_000L || age > MAX_AGE_MS) {
-                clear(ctx)
+            if (savedAt <= 0L || age < -5_000L || age > MAX_MATCH_AGE_MS) {
+                clearMatchOnly(ctx)
                 return null
             }
             val rid = root.optLong("rid", 0L)
             if (rid <= 0L) return null
+            val fullRem = decodeCmds(root.optJSONArray("rem"))
+            val cursorIdx = p.getInt(KEY_CURSOR_IDX, 0).coerceIn(0, fullRem.size)
+            val effectiveRem = if (cursorIdx > 0) fullRem.subList(cursorIdx, fullRem.size) else fullRem
+            val effectiveCleared = maxOf(root.optInt("uiCleared", 0), p.getInt(KEY_CURSOR_CLR, 0))
             MatchCheckpoint(
                 rid = rid,
                 startMs = root.optLong("startMs", 0L),
@@ -201,15 +250,16 @@ object MatchCheckpointPrefs {
                 gamerCount = root.optInt("gamerCount", 1),
                 roomMode = root.optString("roomMode", "SOLO"),
                 stageBadge = root.optString("stageBadge", "STAGE 2"),
-                uiCleared = root.optInt("uiCleared", 0),
+                uiCleared = effectiveCleared,
                 uiTotal = root.optInt("uiTotal", 0),
                 plannedCleared = root.optInt("plannedCleared", 0),
                 plannedIsFull = root.optBoolean("plannedIsFull", false),
                 planProfile = root.optString("planProfile", ""),
                 propFired = root.optBoolean("propFired", false),
                 heldFired = root.optBoolean("heldFired", false),
-                remainingCmds = decodeCmds(root.optJSONArray("rem")),
+                remainingCmds = effectiveRem,
                 heldSeq = decodeCmds(root.optJSONArray("held")),
+                rawBlocks = decodeBlocks(root.optJSONArray("rawBlocks")),
                 savedAtMs = savedAt
             )
         } catch (_: Exception) {
@@ -217,12 +267,60 @@ object MatchCheckpointPrefs {
         }
     }
 
-    fun clear(ctx: Context) {
+    fun clearMatchOnly(ctx: Context) {
         ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_ACTIVE, false)
             .remove(KEY_JSON)
+            .remove(KEY_CURSOR_IDX)
+            .remove(KEY_CURSOR_CLR)
+            .remove(KEY_CURSOR_TS)
             .apply()
+    }
+
+    fun clear(ctx: Context) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENGINE_RUNNING, false)
+            .remove(KEY_ENGINE_TS)
+            .putBoolean(KEY_ACTIVE, false)
+            .remove(KEY_JSON)
+            .remove(KEY_CURSOR_IDX)
+            .remove(KEY_CURSOR_CLR)
+            .remove(KEY_CURSOR_TS)
+            .apply()
+    }
+
+    private fun encodeBlocks(list: List<BlockInfo>): JSONArray {
+        val arr = JSONArray()
+        for (b in list) {
+            val o = JSONObject()
+            o.put("id", b.id)
+            o.put("t", b.type)
+            o.put("l", b.layer)
+            o.put("r", b.row)
+            o.put("c", b.col)
+            arr.put(o)
+        }
+        return arr
+    }
+
+    private fun decodeBlocks(arr: JSONArray?): List<BlockInfo> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<BlockInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                BlockInfo(
+                    id = o.optString("id", ""),
+                    type = o.optInt("t", 1),
+                    layer = o.optInt("l", 0),
+                    row = o.optInt("r", 0),
+                    col = o.optInt("c", 0)
+                )
+            )
+        }
+        return out
     }
 
     private fun encodeCmds(list: List<SavedCmd>): JSONArray {

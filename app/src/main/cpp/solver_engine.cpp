@@ -10,6 +10,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace alpaca {
 namespace {
@@ -327,19 +330,32 @@ struct BoardCtx {
 
     inline bool is_uncovered(int idx, const Bits5& rem) const {
         const Bits5& c = covers[idx];
+#if defined(__aarch64__)
+        uint64x2_t c01 = vld1q_u64(&c.w0);
+        uint64x2_t r01 = vld1q_u64(&rem.w0);
+        uint64x2_t c23 = vld1q_u64(&c.w2);
+        uint64x2_t r23 = vld1q_u64(&rem.w2);
+        uint64x2_t acc = vorrq_u64(vbicq_u64(c01, r01), vbicq_u64(c23, r23));
+        uint64_t comb = vgetq_lane_u64(acc, 0) | vgetq_lane_u64(acc, 1) | (c.w4 & ~rem.w4);
+        return comb == 0ULL;
+#else
         return ((c.w0 & ~rem.w0) | (c.w1 & ~rem.w1) | (c.w2 & ~rem.w2)
               | (c.w3 & ~rem.w3) | (c.w4 & ~rem.w4)) == 0ULL;
+#endif
     }
 
     inline int vis_type_cnt(const Bits5& vis, int t) const {
         const Bits5& tm = type_mask[t];
-        int c = 0;
-        uint64_t x0 = vis.w0 & tm.w0; if (x0) c += popcount64(x0);
-        uint64_t x1 = vis.w1 & tm.w1; if (x1) c += popcount64(x1);
-        uint64_t x2 = vis.w2 & tm.w2; if (x2) c += popcount64(x2);
-        uint64_t x3 = vis.w3 & tm.w3; if (x3) c += popcount64(x3);
-        uint64_t x4 = vis.w4 & tm.w4; if (x4) c += popcount64(x4);
-        return c;
+#if defined(__aarch64__)
+        uint64x2_t a01 = vandq_u64(vld1q_u64(&vis.w0), vld1q_u64(&tm.w0));
+        uint64x2_t a23 = vandq_u64(vld1q_u64(&vis.w2), vld1q_u64(&tm.w2));
+        uint8x16_t cnt = vaddq_u8(vcntq_u8(vreinterpretq_u8_u64(a01)), vcntq_u8(vreinterpretq_u8_u64(a23)));
+        return static_cast<int>(vaddlvq_u8(cnt)) + popcount64(vis.w4 & tm.w4);
+#else
+        return popcount64(vis.w0 & tm.w0) + popcount64(vis.w1 & tm.w1)
+             + popcount64(vis.w2 & tm.w2) + popcount64(vis.w3 & tm.w3)
+             + popcount64(vis.w4 & tm.w4);
+#endif
     }
 
     inline uint64_t hash_state(const Bits5& rem, uint64_t tray_ids, int16_t wh_idx, uint8_t banked, uint8_t diam) const {
@@ -697,6 +713,7 @@ struct BoardCtx {
         bool any_tray_vis = false;
         int t_wh_cnt = 0;
         int blocked_singles = 0;
+        int blocked_pairs = 0;
 
         for (int ti = 0; ti < nL; ) {
             int xt = b_types[tr_get(ns.tray_ids, ti)];
@@ -709,7 +726,7 @@ struct BoardCtx {
             if (xc == 2) {
                 has_any_pair = true;
                 if (vtc >= 1) { mb += P.match_w * 2; has_live_pair6 = true; }
-                else mb -= (P.match_w / 3);
+                else { mb -= (P.match_w / 2); ++blocked_pairs; }
             } else {
                 if (xt != wh_t && vtc == 0) ++blocked_singles;
                 int eff_c = xc + (xt == wh_t ? 1 : 0);
@@ -737,6 +754,9 @@ struct BoardCtx {
         }
 
         int64_t clog_pen = (blocked_singles >= 3) ? (static_cast<int64_t>(blocked_singles - 2) * (P.tray_pen / 3)) : 0LL;
+        if (blocked_pairs >= 2 && nL >= 5 && !has_live_pair6) {
+            clog_pen += static_cast<int64_t>(P.tray_pen);
+        }
         int64_t tpen = ((nL <= 3)
             ? (static_cast<int64_t>(nL) * P.tray_pen)
             : (3LL * P.tray_pen + static_cast<int64_t>(nL - 3) * P.tray_pen * 3 / 2)) + clog_pen;
@@ -861,8 +881,8 @@ struct BoardCtx {
                 cur_cnt = eff_beam_w;
             }
 
-            // Deep Exact Endgame DFS with flat zero-alloc hash table (starts at N-58!)
-            if (N >= 60 && (k == N - 58 || k == N - 46 || k == N - 36 || k == N - 26 || k == N - 16 || (k == start_in.start_k && N - k <= 58))
+            // Deep Exact Endgame DFS with flat zero-alloc hash table (starts at N-62!)
+            if (N >= 60 && (k == N - 62 || k == N - 50 || k == N - 38 || k == N - 28 || k == N - 18 || (k == start_in.start_k && N - k <= 62))
                 && elapsed_ms() < wave_deadline_ms - 35) {
                 int try_n = std::min(cur_cnt, 16);
                 std::vector<int> top_idx;
@@ -889,7 +909,7 @@ struct BoardCtx {
                 for (int idx_e : top_idx) {
                     if (global_solved.load(std::memory_order_relaxed) >= global_stop_target || elapsed_ms() >= wave_deadline_ms) break;
                     const SearchState& es = cur_buf[idx_e];
-                    int budget = 90000;
+                    int budget = 110000;
                     int end_l = 0;
                     eg_seen.reset();
                     std::vector<MoveNode> suf;
@@ -1190,11 +1210,11 @@ struct BoardCtx {
             cur_cnt = keep;
         }
 
-        // Final-Frontier Exhaustive Backtrack Rescue (up to 64 tiles left, 180,000 flat-table DFS nodes!)
-        if (N >= 60 && best_cleared < N && best_cleared >= N - 64 && global_solved.load(std::memory_order_relaxed) < global_stop_target && elapsed_ms() < wave_deadline_ms - 35) {
+        // Final-Frontier Exhaustive Backtrack Rescue (up to 68 tiles left, 220,000 flat-table DFS nodes!)
+        if (N >= 60 && best_cleared < N && best_cleared >= N - 68 && global_solved.load(std::memory_order_relaxed) < global_stop_target && elapsed_ms() < wave_deadline_ms - 35) {
             int rem_k = best_state.rem.popcount();
-            if (rem_k < N && N - rem_k <= 64) {
-                int rescue_budget = 180000;
+            if (rem_k < N && N - rem_k <= 68) {
+                int rescue_budget = 220000;
                 int end_l = 0;
                 eg_seen.reset();
                 std::vector<MoveNode> suf;
@@ -1308,7 +1328,7 @@ struct BoardCtx {
         if (all_safe.empty()) return snaps;
 
         // Pick 6 distinct rollback depths before the stall point (deepest to earliest)
-        int offsets[6] = {18, 34, 52, 74, 100, std::max(12, best_clr / 2)};
+        int offsets[6] = {10, 22, 36, 54, 78, std::max(12, best_clr / 2)};
         std::vector<int> used_k;
         for (int oi = 0; oi < 6; ++oi) {
             int tgt = std::max(0, best_clr - offsets[oi]);
@@ -1599,12 +1619,17 @@ std::string solve_from_text(const std::string& input) {
             for (const auto& r : res3) best = ctx.pick_best(best, r);
         }
 
-        // WAVE 4: TRUE LNS CHECKPOINT ROLLBACK RESCUE (branches directly from mid-game checkpoints of best partial at 3600+ beam!)
+        // WAVE 4: 2-ROUND ITERATIVE LNS CHECKPOINT ROLLBACK RESCUE (branches directly from mid-game safe checkpoints!)
         if (ctx.N >= 40 && ctx.wave_count >= 4 && ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 300) {
             bool wh = (ctx.allow_wh != 0);
-            auto snaps = ctx.extract_rollback_checkpoints(best.path, best.cleared);
             int bw4 = wh ? 2600 : 3400;
-            std::vector<Profile> rescue_profs = {
+            int64_t rem_w4 = static_cast<int64_t>(ctx.timeout_ms) - ctx.elapsed_ms();
+            int64_t w4a_deadline = (rem_w4 > 1400)
+                ? (ctx.elapsed_ms() + (rem_w4 * 58) / 100)
+                : static_cast<int64_t>(ctx.timeout_ms);
+
+            auto snapsA = ctx.extract_rollback_checkpoints(best.path, best.cleared);
+            std::vector<Profile> rescue_profsA = {
                 {bw4,  150, 340, 18000, 26000, 3200, 18000,   0, 24000, 32767U, 1313U, wh, "W4-LNS-HyperDeep"},
                 {bw4,  850, 170,  4000, 48000, 2000, 38000,   0, 18000, 16383U, 1414U, wh, "W4-LNS-TrayGuard"},
                 {bw4, 1250, 130,  9000, 20000, 4400, 15000, 250, 55000, 32767U, 1515U, wh, "W4-LNS-DiamondBurst"},
@@ -1613,13 +1638,30 @@ std::string solve_from_text(const std::string& input) {
                 {bw4,  500, 240, 10000, 22000, 4200, 14000, 450, 36000, 65535U, 1818U, wh, "W4-LNS-ChaosRescue"}
             };
 
-            // Run parallel rollback rescue from extracted checkpoints (plus fresh root fallback if < 6 checkpoints)
-            std::vector<WorkerResult> res4(rescue_profs.size());
-            ctx.parallel_for(static_cast<int>(rescue_profs.size()), [&](int pi) {
-                const CandInput& start_cand = (pi < static_cast<int>(snaps.size())) ? snaps[pi] : root_in;
-                res4[pi] = ctx.run_beam(rescue_profs[pi], start_cand, static_cast<int64_t>(ctx.timeout_ms));
+            std::vector<WorkerResult> res4a(rescue_profsA.size());
+            ctx.parallel_for(static_cast<int>(rescue_profsA.size()), [&](int pi) {
+                const CandInput& start_cand = (pi < static_cast<int>(snapsA.size())) ? snapsA[pi] : root_in;
+                res4a[pi] = ctx.run_beam(rescue_profsA[pi], start_cand, w4a_deadline);
             });
-            for (const auto& r : res4) best = ctx.pick_best(best, r);
+            for (const auto& r : res4a) best = ctx.pick_best(best, r);
+
+            // Round 4B: Fresh iterative rollback from updated frontier if still partial & time remains!
+            if (ctx.global_solved.load() == 0 && ctx.elapsed_ms() < ctx.timeout_ms - 320) {
+                auto snapsB = ctx.extract_rollback_checkpoints(best.path, best.cleared);
+                int bw4b = wh ? 2800 : 3800;
+                std::vector<Profile> rescue_profsB = {
+                    {bw4b,  600, 220, 14000, 34000, 3400, 24000, 100, 28000, 65535U, 2121U, wh, "W4B-LNS-DeepPush"},
+                    {bw4b, 1400, 140, 24000, 26000, 4800, 18000, 250, 20000, 65535U, 2222U, wh, "W4B-LNS-MaxOpen"},
+                    {bw4b,  300, 320, 16000, 42000, 2400, 32000,   0, 22000, 32767U, 2323U, wh, "W4B-LNS-CleanCore"},
+                    {bw4b, 1100, 160,  8000, 22000, 4000, 16000, 350, 48000, 65535U, 2424U, wh, "W4B-LNS-Chaos2"}
+                };
+                std::vector<WorkerResult> res4b(rescue_profsB.size());
+                ctx.parallel_for(static_cast<int>(rescue_profsB.size()), [&](int pi) {
+                    const CandInput& start_cand = (pi < static_cast<int>(snapsB.size())) ? snapsB[pi] : root_in;
+                    res4b[pi] = ctx.run_beam(rescue_profsB[pi], start_cand, static_cast<int64_t>(ctx.timeout_ms));
+                });
+                for (const auto& r : res4b) best = ctx.pick_best(best, r);
+            }
         }
 
         out << "RESULT " << best.cleared << " " << ctx.N << " " << best.eff_tray_len << " "

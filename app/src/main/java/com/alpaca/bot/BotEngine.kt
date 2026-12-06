@@ -513,7 +513,12 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         return out
     }
 
-    private fun saveCheckpoint(mCtx: MatchContext, remaining: List<ActionCmd>, stageOverride: String? = null) {
+    private fun saveCheckpoint(
+        mCtx: MatchContext,
+        remaining: List<ActionCmd>,
+        stageOverride: String? = null,
+        rawBlocks: List<BlockInfo> = emptyList()
+    ) {
         val ctx = appCtx ?: return
         if (mCtx.rid <= 0L || mCtx.uiTotal <= 0) return
         val cp = MatchCheckpoint(
@@ -532,9 +537,15 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             heldFired = mCtx.heldFired,
             remainingCmds = toSavedCmds(remaining),
             heldSeq = toSavedCmds(mCtx.heldSeq),
+            rawBlocks = rawBlocks,
             savedAtMs = System.currentTimeMillis()
         )
         MatchCheckpointPrefs.save(ctx, cp)
+    }
+
+    private fun advanceCheckpointCursor(nextIdx: Int, uiCleared: Int) {
+        val ctx = appCtx ?: return
+        MatchCheckpointPrefs.advanceCursor(ctx, nextIdx, uiCleared)
     }
 
     private fun clearCheckpoint() {
@@ -698,8 +709,13 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         mCtx.serverAheadMs = cp.serverAheadMs
         mCtx.gamerCount = cp.gamerCount
         mCtx.roomMode = cp.roomMode
-        mCtx.uiStageBadge = cp.stageBadge
-        mCtx.uiStageTitle = if (cp.stageBadge == "FINISHING") "Hold 45s" else "Stage 2"
+        val displayStage = if (cp.stageBadge == "STAGE 2_SOLVE") "STAGE 2" else cp.stageBadge
+        mCtx.uiStageBadge = displayStage
+        mCtx.uiStageTitle = when (cp.stageBadge) {
+            "STAGE 1" -> "Stage 1"
+            "FINISHING" -> "Hold 45s"
+            else -> "Stage 2"
+        }
         mCtx.uiCleared = cp.uiCleared
         mCtx.uiTotal = cp.uiTotal
         mCtx.plannedCleared = cp.plannedCleared
@@ -708,11 +724,113 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         mCtx.propFired = cp.propFired
         mCtx.heldFired = cp.heldFired
         mCtx.heldSeq = fromSavedCmds(cp.heldSeq).ifEmpty { null }
+
+        BotLogBus.log("Auto-Resumed ${mCtx.uiStageTitle} ✓ (${cp.uiCleared}/${cp.uiTotal} blocks)")
+
+        // Case 1: Killed mid-Stage 1 -> finish remaining Stage 1 moves, then catch Stage 2 live!
+        if (cp.stageBadge == "STAGE 1") {
+            mCtx.soloS1Rem = fromSavedCmds(cp.remainingCmds)
+            var attempts = 0
+            while (running.get() && attempts < 8) {
+                attempts++
+                if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
+                    delay(350L)
+                    continue
+                }
+                sess.sendEnterGame(cp.rid, 1500L)
+                val hbJob = CoroutineScope(Dispatchers.IO).launch {
+                    while (running.get() && sess.isConnected) {
+                        delay(5000L)
+                        if (!sess.isConnected) break
+                        if (mCtx.pauseOldHb) continue
+                        sess.sendHeartbeat(3000L)
+                    }
+                }
+                try {
+                    if (mCtx.soloS1Rem.isNotEmpty()) {
+                        saveCheckpoint(mCtx, mCtx.soloS1Rem, stageOverride = "STAGE 1")
+                        val out = fireBurstAndTrack(
+                            sess, mCtx.soloS1Rem, mCtx,
+                            isPreset = true, trackProgress = true,
+                            updateCursor = true, resumeTolerance = true
+                        )
+                        if (out is BurstOutcome.Dropped) {
+                            mCtx.soloS1Rem = out.remaining
+                            saveCheckpoint(mCtx, out.remaining, stageOverride = "STAGE 1")
+                            continue
+                        }
+                        mCtx.soloS1Rem = emptyList()
+                    }
+                    // Wait for Stage 2 (Event 14/15) on this active session!
+                    BotLogBus.updateProgress(
+                        stageBadge = "STAGE 1",
+                        headline = "Stage 1 Complete",
+                        detail = "Waiting for Stage 2...",
+                        clearedBlocks = mCtx.uiTotal,
+                        totalBlocks = mCtx.uiTotal,
+                        percent = 100
+                    )
+                    val waitEnd = System.currentTimeMillis() + 18_000L
+                    while (running.get() && sess.isConnected && System.currentTimeMillis() < waitEnd) {
+                        val data = withTimeoutOrNull(1500L) { sess.events.receive() } ?: continue
+                        val msg = extractMsgDict(data)
+                        val ev = data.optInt("event", -1)
+                        if (ev == 14 || ev == 15) {
+                            val s2Blocks = BoardGraph.extractBlocks(msg, leaderCred.uid)
+                            if (s2Blocks.size >= 30) {
+                                runSoloStage2Exact(sess, s2Blocks, mCtx)
+                                return
+                            }
+                        }
+                    }
+                    break
+                } catch (_: IOException) {
+                    delay(300L)
+                } finally {
+                    hbJob.cancel()
+                    sess.close()
+                }
+            }
+            appCtx?.let { MatchCheckpointPrefs.clearMatchOnly(it) }
+            if (running.get()) runAccountLoop(leaderCred, isLeader = true)
+            return
+        }
+
+        // Case 2: Killed while Stage 2 C++ solver was running -> reload saved raw board & finish solving!
+        if (cp.stageBadge == "STAGE 2_SOLVE" && cp.rawBlocks.size >= 30) {
+            var attempts = 0
+            while (running.get() && attempts < 8) {
+                attempts++
+                if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
+                    delay(350L)
+                    continue
+                }
+                sess.sendEnterGame(cp.rid, 1500L)
+                val hbJob = CoroutineScope(Dispatchers.IO).launch {
+                    while (running.get() && sess.isConnected) {
+                        delay(5000L)
+                        if (!sess.isConnected) break
+                        if (mCtx.pauseOldHb) continue
+                        sess.sendHeartbeat(3000L)
+                    }
+                }
+                try {
+                    runSoloStage2Exact(sess, cp.rawBlocks, mCtx)
+                    return
+                } catch (_: IOException) {
+                    delay(300L)
+                } finally {
+                    hbJob.cancel()
+                    sess.close()
+                }
+            }
+            appCtx?.let { MatchCheckpointPrefs.clearMatchOnly(it) }
+            return
+        }
+
+        // Case 3: Killed mid-Stage 2 clearing or during 45s Hold -> resume at EXACT next unplayed move!
         mCtx.soloS2Started = true
         mCtx.soloS2Rem = fromSavedCmds(cp.remainingCmds)
-
-        BotLogBus.log("Auto-Resumed active match ✓ (${cp.uiCleared}/${cp.uiTotal} blocks)")
-
         var attempts = 0
         while (running.get() && attempts < 8) {
             attempts++
@@ -731,10 +849,15 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             }
             try {
                 if (mCtx.soloS2Rem.isNotEmpty()) {
-                    val out = fireBurstAndTrack(sess, mCtx.soloS2Rem, mCtx, isPreset = false, trackProgress = true)
+                    saveCheckpoint(mCtx, mCtx.soloS2Rem, stageOverride = "STAGE 2")
+                    val out = fireBurstAndTrack(
+                        sess, mCtx.soloS2Rem, mCtx,
+                        isPreset = false, trackProgress = true,
+                        updateCursor = true, resumeTolerance = true
+                    )
                     if (out is BurstOutcome.Dropped) {
                         mCtx.soloS2Rem = out.remaining
-                        saveCheckpoint(mCtx, out.remaining)
+                        saveCheckpoint(mCtx, out.remaining, stageOverride = "STAGE 2")
                         continue
                     }
                     mCtx.soloS2Rem = emptyList()
@@ -910,8 +1033,9 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                             }
                             if (isLeader) {
                                 mCtx.soloS1Rem = seq1
+                                if (!cfg.isTrioMode) saveCheckpoint(mCtx, seq1, stageOverride = "STAGE 1")
                             }
-                            val out1 = fireBurstAndTrack(sess, seq1, mCtx, isPreset = true, trackProgress = isLeader)
+                            val out1 = fireBurstAndTrack(sess, seq1, mCtx, isPreset = true, trackProgress = isLeader, updateCursor = (isLeader && !cfg.isTrioMode))
                             if (out1 is BurstOutcome.Dropped) {
                                 if (isLeader) mCtx.soloS1Rem = out1.remaining
                                 throw IOException("Socket drop in Stage 1")
@@ -995,6 +1119,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
     ) {
         mCtx.soloS2Started = true
         mCtx.initUiBoard("STAGE 2", "Stage 2", blocks)
+        saveCheckpoint(mCtx, emptyList(), stageOverride = "STAGE 2_SOLVE", rawBlocks = blocks)
 
         val elapsedMs = maxOf(0.0, NtpClock.trueUtcMs() - mCtx.startMs.toDouble())
         // 58ms send-to-send pacing frees ~3s extra deep-search budget for Wave 4 full-clear rescue!
@@ -1081,7 +1206,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
 
         mCtx.soloS2Rem = allCmds
         saveCheckpoint(mCtx, allCmds, stageOverride = "STAGE 2")
-        val out = fireBurstAndTrack(sess, allCmds, mCtx, isPreset = false, trackProgress = true)
+        val out = fireBurstAndTrack(sess, allCmds, mCtx, isPreset = false, trackProgress = true, updateCursor = true)
         if (out is BurstOutcome.Dropped) {
             mCtx.soloS2Rem = out.remaining
             throw IOException("Socket drop during Solo Stage 2")
@@ -2694,7 +2819,9 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         sequence: List<ActionCmd>,
         mCtx: MatchContext,
         isPreset: Boolean,
-        trackProgress: Boolean
+        trackProgress: Boolean,
+        updateCursor: Boolean = false,
+        resumeTolerance: Boolean = false
     ): BurstOutcome {
         val paceMs = 58.0
         var lastTouchSendMs = 0.0
@@ -2727,9 +2854,19 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
                     lastTouchSendMs = NtpClock.trueUtcMs()
-                    val ok = sendWithExactRetry(ws, "CMD_TOUCH_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
+                    val isResumeEdge = resumeTolerance && i < 2
+                    val ok = sendWithExactRetry(
+                        ws, "CMD_TOUCH_BLOCK", p,
+                        maxAttempts = if (isResumeEdge) 3 else 18,
+                        retryDelayMs = 75L
+                    )
                     if (!ok) {
                         if (!ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
+                        if (isResumeEdge) {
+                            // Tile was already cleared right before OS kill -> advance cursor cleanly!
+                            if (updateCursor) advanceCheckpointCursor(i + 1, mCtx.uiCleared)
+                            continue
+                        }
                         consecDead++
                         if (consecDead >= 3) {
                             if (trackProgress) BotLogBus.log("Error: Board stopped accepting moves")
@@ -2740,9 +2877,9 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         if (trackProgress) {
                             mCtx.recordUiTouch(cmdItem.blockId)
                             publishBlockProgress(mCtx)
-                            if (!isPreset && (i % 10 == 0 || i == sequence.lastIndex)) {
-                                saveCheckpoint(mCtx, sequence.subList(i + 1, sequence.size))
-                            }
+                        }
+                        if (updateCursor) {
+                            advanceCheckpointCursor(i + 1, mCtx.uiCleared)
                         }
                     }
                 }
@@ -2786,9 +2923,14 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         }
                         if (acceptedType >= 0) break
                     }
-                    if (acceptedType >= 0 && trackProgress) {
-                        mCtx.recordUiHotTime(acceptedType)
-                        publishBlockProgress(mCtx)
+                    if (acceptedType >= 0) {
+                        if (trackProgress) {
+                            mCtx.recordUiHotTime(acceptedType)
+                            publishBlockProgress(mCtx)
+                        }
+                        if (updateCursor) {
+                            advanceCheckpointCursor(i + 1, mCtx.uiCleared)
+                        }
                     } else if (acceptedType < 0 && !ws.isConnected) {
                         return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                     }

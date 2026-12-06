@@ -295,11 +295,13 @@ object MatchCheckpointPrefs {
         val arr = JSONArray()
         for (b in list) {
             val o = JSONObject()
+            o.put("x", b.idx)
             o.put("id", b.id)
-            o.put("t", b.type)
             o.put("l", b.layer)
             o.put("r", b.row)
             o.put("c", b.col)
+            o.put("t", b.type)
+            o.put("s", b.state)
             arr.put(o)
         }
         return arr
@@ -312,11 +314,13 @@ object MatchCheckpointPrefs {
             val o = arr.optJSONObject(i) ?: continue
             out.add(
                 BlockInfo(
+                    idx = o.optInt("x", i),
                     id = o.optString("id", ""),
-                    type = o.optInt("t", 1),
                     layer = o.optInt("l", 0),
                     row = o.optInt("r", 0),
-                    col = o.optInt("c", 0)
+                    col = o.optInt("c", 0),
+                    type = o.optInt("t", 1),
+                    state = o.optInt("s", 0)
                 )
             )
         }

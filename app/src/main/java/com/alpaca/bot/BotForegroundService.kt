@@ -125,6 +125,7 @@ object BotEngineController {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun acquireDirectLocks(appCtx: Context) {
         releaseDirectLocks()
         try {
@@ -139,7 +140,6 @@ object BotEngineController {
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             } else {
-                @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
             directWifiLock = wm.createWifiLock(mode, "AlpacaPro::DirectWifiLock").apply {
@@ -636,6 +636,7 @@ class BotForegroundService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun acquireLocks() {
         releaseLocks()
         try {
@@ -650,7 +651,6 @@ class BotForegroundService : Service() {
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             } else {
-                @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
             wifiLock = wm.createWifiLock(mode, "AlpacaPro::WifiLock").apply {

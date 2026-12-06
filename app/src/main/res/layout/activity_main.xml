@@ -54,7 +54,7 @@
                     android:paddingTop="1.5dp"
                     android:paddingEnd="7dp"
                     android:paddingBottom="1.5dp"
-                    android:text="APEX 4.3"
+                    android:text="APEX 4.3.1"
                     android:textColor="@color/accent_cyan"
                     android:textSize="9.5sp"
                     android:textStyle="bold" />

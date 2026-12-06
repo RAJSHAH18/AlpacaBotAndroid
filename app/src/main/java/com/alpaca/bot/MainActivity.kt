@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -19,13 +20,17 @@ import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.NestedScrollView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,19 +42,22 @@ class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var navBarContainer: LinearLayout
+
     // Header
     private lateinit var tvLiveHeaderState: TextView
     private lateinit var btnBattery: TextView
 
     // 3 Panels & Bottom Nav
-    private lateinit var panelCockpit: ScrollView
-    private lateinit var panelSquad: ScrollView
+    private lateinit var panelCockpit: NestedScrollView
+    private lateinit var panelSquad: NestedScrollView
     private lateinit var panelFeed: LinearLayout
     private lateinit var navCockpit: TextView
     private lateinit var navSquad: TextView
     private lateinit var navFeed: TextView
 
-    // Cockpit HUD
+    // Control Deck HUD
     private lateinit var stepStage1: TextView
     private lateinit var stepStage2: TextView
     private lateinit var stepFinish: TextView
@@ -59,6 +67,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSessionWins: TextView
     private lateinit var cardStatFloat: LinearLayout
     private lateinit var tvStatFloat: TextView
+    private lateinit var cardModeSolo: LinearLayout
+    private lateinit var cardModeTrio: LinearLayout
     private lateinit var tabSolo: TextView
     private lateinit var tabTrio: TextView
     private lateinit var btnStartStop: TextView
@@ -75,7 +85,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnOpenWePlay: TextView
     private lateinit var btnCancelCapture: TextView
 
-    // Squad & Stored UDP
+    // Vault & Stored UDP
     private lateinit var tvSavedBadge: TextView
     private lateinit var btnMaskSecrets: TextView
     private lateinit var etLeaderUid: EditText
@@ -88,11 +98,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSup2Uid: EditText
     private lateinit var etSup2Secret: EditText
 
-    // Live Telemetry Feed
+    // Live Terminal Logs
     private lateinit var btnUdpString: TextView
     private lateinit var btnCopyLog: TextView
     private lateinit var btnClearLog: TextView
-    private lateinit var svLog: ScrollView
+    private lateinit var svLog: NestedScrollView
     private lateinit var tvLog: TextView
 
     private var isTrioSelected: Boolean = false
@@ -112,7 +122,38 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Full Android 8 -> Android 15/16 Edge-to-Edge Safe Inset Handling (zero clipping or nav-bar overlap!)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         setContentView(R.layout.activity_main)
+
+        rootContainer = findViewById(R.id.rootContainer)
+        navBarContainer = findViewById(R.id.navBarContainer)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val sysBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
+
+            view.setPadding(
+                sysBars.left,
+                sysBars.top,
+                sysBars.right,
+                maxOf(sysBars.bottom, imeInsets.bottom)
+            )
+            // Hide bottom navigation bar ONLY while software keyboard is open so scrolling/typing never clips!
+            navBarContainer.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            WindowInsetsCompat.CONSUMED
+        }
 
         tvLiveHeaderState = findViewById(R.id.tvLiveHeaderState)
         btnBattery = findViewById(R.id.btnBattery)
@@ -133,6 +174,8 @@ class MainActivity : AppCompatActivity() {
         tvSessionWins = findViewById(R.id.tvSessionWins)
         cardStatFloat = findViewById(R.id.cardStatFloat)
         tvStatFloat = findViewById(R.id.tvStatFloat)
+        cardModeSolo = findViewById(R.id.cardModeSolo)
+        cardModeTrio = findViewById(R.id.cardModeTrio)
         tabSolo = findViewById(R.id.tabSolo)
         tabTrio = findViewById(R.id.tabTrio)
         btnStartStop = findViewById(R.id.btnStartStop)
@@ -177,19 +220,23 @@ class MainActivity : AppCompatActivity() {
         navFeed.setOnClickListener { switchTab(2) }
         cardQuickFeed.setOnClickListener { switchTab(2) }
 
-        tabSolo.setOnClickListener {
+        val onSelectSolo = View.OnClickListener {
             applyModeSelection(false)
             autoSaveCurrentInputs()
             FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
         }
-        tabTrio.setOnClickListener {
+        val onSelectTrio = View.OnClickListener {
             stopWePlayCaptureService()
             applyModeSelection(true)
             autoSaveCurrentInputs()
             FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
         }
+        cardModeSolo.setOnClickListener(onSelectSolo)
+        tabSolo.setOnClickListener(onSelectSolo)
+        cardModeTrio.setOnClickListener(onSelectTrio)
+        tabTrio.setOnClickListener(onSelectTrio)
 
         btnAutoCapture.setOnClickListener { requestOneTimeAutoCapture() }
         btnManualSetup.setOnClickListener {
@@ -224,7 +271,7 @@ class MainActivity : AppCompatActivity() {
         btnCopyLog.setOnClickListener {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Alpaca Pro Log", tvLog.text.toString()))
-            Toast.makeText(this, "Telemetry log copied ✓", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Terminal log copied ✓", Toast.LENGTH_SHORT).show()
         }
         btnClearLog.setOnClickListener { BotLogBus.clear() }
 
@@ -237,7 +284,7 @@ class MainActivity : AppCompatActivity() {
         panelSquad.visibility = if (index == 1) View.VISIBLE else View.GONE
         panelFeed.visibility = if (index == 2) View.VISIBLE else View.GONE
 
-        val activeColor = ContextCompat.getColor(this, R.color.text_primary)
+        val activeColor = ContextCompat.getColor(this, R.color.accent_cyan)
         val idleColor = ContextCompat.getColor(this, R.color.text_secondary)
         val tabs = listOf(navCockpit, navSquad, navFeed)
         tabs.forEachIndexed { idx, tv ->
@@ -292,7 +339,7 @@ class MainActivity : AppCompatActivity() {
         if (stored.isNotEmpty()) {
             btnUdpString.text = "UDP ✓"
             btnUdpString.setBackgroundResource(R.drawable.bg_chip_emerald)
-            btnUdpString.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            btnUdpString.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
             btnCopyUdpString.visibility = View.VISIBLE
         } else {
             btnUdpString.text = "UDP: Empty"
@@ -380,20 +427,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyModeSelection(trio: Boolean) {
         isTrioSelected = trio
+        val mint = ContextCompat.getColor(this, R.color.accent_cyan)
+        val muted = ContextCompat.getColor(this, R.color.text_secondary)
         if (trio) {
-            tabTrio.setBackgroundResource(R.drawable.bg_segment_active)
-            tabTrio.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-            tabSolo.background = null
-            tabSolo.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            cardModeTrio.setBackgroundResource(R.drawable.bg_bento_active)
+            tabTrio.setTextColor(mint)
+            cardModeSolo.setBackgroundResource(R.drawable.bg_bento_idle)
+            tabSolo.setTextColor(muted)
             tvStatMode.text = "Trio 3P"
             tvTrioStatusChip.text = "Trio 3P Active"
             tvTrioStatusChip.setBackgroundResource(R.drawable.bg_chip_emerald)
-            tvTrioStatusChip.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            tvTrioStatusChip.setTextColor(mint)
         } else {
-            tabSolo.setBackgroundResource(R.drawable.bg_segment_active)
-            tabSolo.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
-            tabTrio.background = null
-            tabTrio.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            cardModeSolo.setBackgroundResource(R.drawable.bg_bento_active)
+            tabSolo.setTextColor(mint)
+            cardModeTrio.setBackgroundResource(R.drawable.bg_bento_idle)
+            tabTrio.setTextColor(muted)
             tvStatMode.text = "Solo 1P"
             tvTrioStatusChip.text = "Solo Active"
             tvTrioStatusChip.setBackgroundResource(R.drawable.bg_subcard)
@@ -440,7 +489,7 @@ class MainActivity : AppCompatActivity() {
         if (leaderUid == null || leaderUid <= 0L || leaderSecret.isEmpty()) {
             switchTab(1)
             etLeaderUid.requestFocus()
-            Toast.makeText(this, "Use Auto-Capture on Cockpit or enter Leader UID & Secret here", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Use Auto-Capture on Control or enter Leader UID & Secret in Vault", Toast.LENGTH_SHORT).show()
             return null
         }
 
@@ -462,8 +511,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStepperUi(stageBadge: String) {
-        val activeColor = ContextCompat.getColor(this, R.color.text_primary)
-        val doneColor = ContextCompat.getColor(this, R.color.accent_emerald)
+        val activeColor = ContextCompat.getColor(this, R.color.accent_indigo)
+        val doneColor = ContextCompat.getColor(this, R.color.accent_cyan)
         val idleColor = ContextCompat.getColor(this, R.color.text_muted)
 
         fun setStep(tv: TextView, state: Int) {
@@ -503,7 +552,7 @@ class MainActivity : AppCompatActivity() {
                     is CaptureUiState.Listening -> {
                         llCaptureListening.visibility = View.VISIBLE
                         tvCaptureStatus.text = st.message
-                        tvCaptureStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_emerald))
+                        tvCaptureStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
                         btnAutoCapture.text = "Listening..."
                         btnOpenWePlay.visibility = View.VISIBLE
                     }
@@ -515,7 +564,7 @@ class MainActivity : AppCompatActivity() {
                         isBindingUi = false
                         llCaptureListening.visibility = View.GONE
                         updateOneTimeSetupVisibility()
-                        tvStatusDetail.text = "Solo UID ${st.uid} saved automatically — tap Launch to play!"
+                        tvStatusDetail.text = "Solo UID ${st.uid} saved automatically — tap Launch Engine!"
                         Toast.makeText(this@MainActivity, "Solo Account Set ✓ — Ready to Play!", Toast.LENGTH_LONG).show()
                         CaptureStateBus.reset()
                     }
@@ -532,13 +581,15 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             BotLogBus.running.collectLatest { isRunning ->
                 if (isRunning) {
-                    btnStartStop.text = "■  ABORT"
+                    btnStartStop.text = "■  ABORT ENGINE"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_stop)
-                    tvLiveHeaderState.text = "● Active • C++17 ${NativeSolver.recommendedThreads(0)}T 4-Wave"
-                    tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_emerald))
+                    btnStartStop.setTextColor(Color.WHITE)
+                    tvLiveHeaderState.text = "● Live • C++17 ${NativeSolver.recommendedThreads(0)}T 4-Wave"
+                    tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
                 } else {
-                    btnStartStop.text = "▶  LAUNCH"
+                    btnStartStop.text = "▶  LAUNCH ENGINE"
                     btnStartStop.setBackgroundResource(R.drawable.bg_btn_start)
+                    btnStartStop.setTextColor(Color.parseColor("#04100C"))
                     tvLiveHeaderState.text = "● Standby • C++17 4-Wave"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                 }
@@ -575,15 +626,17 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             FloatingControlOverlay.visibleFlow.collectLatest { showing ->
                 if (showing) {
-                    btnFloat.text = "Hide Widget"
+                    btnFloat.text = "✕ Hide"
                     btnFloat.setBackgroundResource(R.drawable.bg_btn_float_on)
+                    btnFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
                     tvStatFloat.text = "Locked ✓"
-                    tvStatFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_emerald))
-                } else {
-                    btnFloat.text = "Show Widget"
-                    btnFloat.setBackgroundResource(R.drawable.bg_btn_float)
-                    tvStatFloat.text = "Off"
                     tvStatFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
+                } else {
+                    btnFloat.text = "◎ Widget"
+                    btnFloat.setBackgroundResource(R.drawable.bg_btn_float)
+                    btnFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                    tvStatFloat.text = "Off"
+                    tvStatFloat.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_indigo))
                 }
             }
         }
@@ -620,7 +673,7 @@ class MainActivity : AppCompatActivity() {
             if (pm.isIgnoringBatteryOptimizations(packageName)) {
                 btnBattery.text = "Battery OK ✓"
                 btnBattery.setBackgroundResource(R.drawable.bg_chip_emerald)
-                btnBattery.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+                btnBattery.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
             } else {
                 btnBattery.text = "Fix Battery"
                 btnBattery.setBackgroundResource(R.drawable.bg_chip_amber)

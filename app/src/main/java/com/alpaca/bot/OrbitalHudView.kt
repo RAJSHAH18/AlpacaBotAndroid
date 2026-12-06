@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -19,9 +20,9 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Custom cyber-tactical Orbital Reactor HUD dial.
- * Renders 60-tick precision perimeter ring, animated radar scan sweep while active/solving,
- * smooth neon SweepGradient progress arc, glowing tip orb, and central live block readout.
+ * Responsive Apex Stealth 270-degree Tachometer Arc + Live Telemetry Pulse Wave HUD.
+ * Automatically scales to fit every Android screen size (compact 320dp up to tall 411dp+ displays)
+ * without clipping or pushing controls off-screen.
  */
 class OrbitalHudView @JvmOverloads constructor(
     context: Context,
@@ -30,27 +31,23 @@ class OrbitalHudView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private var stageBadge: String = "READY"
-    private var headlineText: String = "READY"
-    private var subText: String = "STANDBY"
+    private var headlineText: String = "STANDBY"
+    private var subText: String = "APEX C++17 ENGINE"
     private var planTag: String = ""
     private var targetPercent: Float = 0f
     private var displayPercent: Float = 0f
     private var isActiveRunning: Boolean = false
-    private var scanAngle: Float = 0f
+    private var phase: Float = 0f
 
-    private val density = resources.displayMetrics.density
-    private fun dp(v: Float): Float = v * density
-    private fun sp(v: Float): Float = v * resources.displayMetrics.scaledDensity
+    private val dm = resources.displayMetrics
+    private fun dp(v: Float): Float = v * dm.density
+    private fun sp(v: Float): Float = v * dm.scaledDensity
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#1A2744")
-    }
-    private val innerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.parseColor("#2A3B63")
+        color = Color.parseColor("#16202C")
     }
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -64,11 +61,16 @@ class OrbitalHudView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Color.parseColor("#F4F7FB")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
@@ -84,17 +86,18 @@ class OrbitalHudView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
     private val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Color.parseColor("#04100C")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
     private val arcRect = RectF()
-    private val scanRect = RectF()
+    private val innerArcRect = RectF()
     private val pillRect = RectF()
+    private val wavePath = Path()
     private val gradMatrix = Matrix()
 
-    private var scanAnim: ValueAnimator? = null
+    private var waveAnim: ValueAnimator? = null
     private var progAnim: ValueAnimator? = null
 
     fun updateState(
@@ -112,18 +115,18 @@ class OrbitalHudView @JvmOverloads constructor(
 
         headlineText = when {
             total > 0 -> "$cleared / $total"
-            stage == "WAITING" -> "LIVE"
-            stage == "COMPLETE" -> "DONE ✓"
-            else -> headline.take(12).uppercase()
+            stage == "WAITING" -> "LINKED"
+            stage == "COMPLETE" -> "CLEARED ✓"
+            else -> "STANDBY"
         }
 
         subText = when (stage) {
-            "STAGE 1" -> "STAGE 1 • CLEARING"
-            "STAGE 2" -> if (total > 0 && cleared == 0) "STAGE 2 • 4-WAVE SOLVE" else "STAGE 2 • CLEARING"
-            "FINISHING" -> "HOLDING 45.22s"
-            "COMPLETE" -> "MATCH COMPLETE"
-            "WAITING" -> "LISTENING WEPLAY"
-            else -> "REACTOR STANDBY"
+            "STAGE 1" -> "STAGE 1 • FAST BURST"
+            "STAGE 2" -> if (total > 0 && cleared == 0) "STAGE 2 • 4-WAVE SOLVE" else "STAGE 2 • EXECUTING"
+            "FINISHING" -> "LOCKED • 45.22s HOLD"
+            "COMPLETE" -> "MATCH FINISHED"
+            "WAITING" -> "SCANNING FOR MATCH"
+            else -> "APEX C++17 ENGINE"
         }
 
         planTag = if (planStatus.isNotEmpty() && total > 0) {
@@ -138,7 +141,7 @@ class OrbitalHudView @JvmOverloads constructor(
             targetPercent = clamped
             progAnim?.cancel()
             progAnim = ValueAnimator.ofFloat(startVal, clamped).apply {
-                duration = 220L
+                duration = 200L
                 addUpdateListener {
                     displayPercent = it.animatedValue as Float
                     invalidate()
@@ -147,186 +150,193 @@ class OrbitalHudView @JvmOverloads constructor(
             }
         }
 
-        val shouldSpin = running || stage == "WAITING" || stage == "FINISHING"
-        if (shouldSpin) startScanAnimation() else stopScanAnimation()
+        val shouldAnimate = running || stage == "WAITING" || stage == "FINISHING"
+        if (shouldAnimate) startWaveAnimation() else stopWaveAnimation()
         invalidate()
     }
 
-    private fun startScanAnimation() {
-        if (scanAnim?.isRunning == true) return
-        scanAnim = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 2400L
+    private fun startWaveAnimation() {
+        if (waveAnim?.isRunning == true) return
+        waveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1800L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                scanAngle = it.animatedValue as Float
+                phase = it.animatedValue as Float
                 invalidate()
             }
             start()
         }
     }
 
-    private fun stopScanAnimation() {
-        scanAnim?.cancel()
-        scanAnim = null
+    private fun stopWaveAnimation() {
+        waveAnim?.cancel()
+        waveAnim = null
     }
 
     override fun onDetachedFromWindow() {
-        stopScanAnimation()
+        stopWaveAnimation()
         progAnim?.cancel()
         progAnim = null
         super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desired = dp(208f).toInt()
-        val w = resolveSize(desired, widthMeasureSpec)
-        val h = resolveSize(desired, heightMeasureSpec)
-        val size = min(w, h)
-        setMeasuredDimension(size, size)
+        // Responsive sizing for ALL phones: compact on small screens, spacious on tall screens
+        val screenMin = min(dm.widthPixels, dm.heightPixels).toFloat()
+        val responsivePx = (screenMin * 0.44f).coerceIn(dp(156f), dp(192f)).toInt()
+        val w = resolveSize(responsivePx, widthMeasureSpec)
+        val h = resolveSize((responsivePx * 0.94f).toInt(), heightMeasureSpec)
+        setMeasuredDimension(w, h)
     }
 
-    private fun primaryAccentColor(): Int {
+    private fun accentColor(): Int {
         return when {
-            stageBadge == "COMPLETE" -> Color.parseColor("#10B981")
-            stageBadge == "FINISHING" -> Color.parseColor("#F59E0B")
-            planTag.startsWith("FULL") -> Color.parseColor("#10B981")
-            planTag.startsWith("PARTIAL") -> Color.parseColor("#F59E0B")
-            stageBadge == "STAGE 1" || stageBadge == "STAGE 2" -> Color.parseColor("#6366F1")
-            stageBadge == "WAITING" -> Color.parseColor("#0EA5E9")
-            else -> Color.parseColor("#38BDF8")
+            stageBadge == "COMPLETE" -> Color.parseColor("#00F5A0")
+            stageBadge == "FINISHING" -> Color.parseColor("#FFB800")
+            planTag.startsWith("FULL") -> Color.parseColor("#00F5A0")
+            planTag.startsWith("PARTIAL") -> Color.parseColor("#FFB800")
+            stageBadge == "STAGE 1" || stageBadge == "STAGE 2" -> Color.parseColor("#00D4FF")
+            stageBadge == "WAITING" -> Color.parseColor("#00D4FF")
+            else -> Color.parseColor("#00F5A0")
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width * 0.5f
-        val cy = height * 0.5f
+        val cy = height * 0.52f
         val minDim = min(width, height).toFloat()
         val outerR = minDim * 0.46f
-        val arcR = minDim * 0.375f
-        val innerR = minDim * 0.305f
-        val accent = primaryAccentColor()
+        val arcR = minDim * 0.39f
+        val innerR = minDim * 0.31f
+        val accent = accentColor()
 
-        // 1. Ambient Core Radial Glow
-        val glowAlpha = if (isActiveRunning || stageBadge == "COMPLETE") 0x42 else 0x22
-        val glowCenter = (accent and 0x00FFFFFF) or (glowAlpha shl 24)
+        // 1. Subtle Ambient Core Glow
+        val glowAlpha = if (isActiveRunning || stageBadge == "COMPLETE") 0x36 else 0x1A
         glowPaint.shader = RadialGradient(
             cx, cy, outerR,
-            intArrayOf(glowCenter, Color.TRANSPARENT),
-            floatArrayOf(0.18f, 1.0f),
+            intArrayOf((accent and 0x00FFFFFF) or (glowAlpha shl 24), Color.TRANSPARENT),
+            floatArrayOf(0.15f, 1.0f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, outerR, glowPaint)
 
-        // 2. 60-Tick Precision Perimeter Radar Ring
-        for (i in 0 until 60) {
-            val deg = i * 6f - 90f
+        // 2. 45-Tick 270-Degree Tachometer Perimeter (135° to 405°)
+        val startDeg = 135f
+        val sweepTotal = 270f
+        val tickCount = 45
+        for (i in 0..tickCount) {
+            val frac = i.toFloat() / tickCount.toFloat()
+            val deg = startDeg + frac * sweepTotal
             val rad = Math.toRadians(deg.toDouble())
             val isMajor = (i % 5 == 0)
-            val tickLen = if (isMajor) dp(7f) else dp(3.5f)
-            val lit = (i / 60f) * 100f <= displayPercent && displayPercent > 0f
-            tickPaint.strokeWidth = if (isMajor) dp(1.8f) else dp(1.1f)
+            val tickLen = if (isMajor) dp(6.5f) else dp(3.2f)
+            val lit = frac * 100f <= displayPercent && displayPercent > 0f
+            tickPaint.strokeWidth = if (isMajor) dp(1.8f) else dp(1.0f)
             tickPaint.color = when {
                 lit -> accent
-                isMajor -> Color.parseColor("#3B4F7A")
-                else -> Color.parseColor("#1E2C4D")
+                isMajor -> Color.parseColor("#334155")
+                else -> Color.parseColor("#1A2433")
             }
             val r1 = outerR - tickLen
-            val r2 = outerR
             canvas.drawLine(
                 cx + (r1 * cos(rad)).toFloat(),
                 cy + (r1 * sin(rad)).toFloat(),
-                cx + (r2 * cos(rad)).toFloat(),
-                cy + (r2 * sin(rad)).toFloat(),
+                cx + (outerR * cos(rad)).toFloat(),
+                cy + (outerR * sin(rad)).toFloat(),
                 tickPaint
             )
         }
 
-        // 3. Base Circular Track & Inner Telemetry Ring
-        trackPaint.strokeWidth = dp(10.5f)
+        // 3. Base 270° Arc Track
+        trackPaint.strokeWidth = dp(9.5f)
         arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
-        canvas.drawArc(arcRect, 0f, 360f, false, trackPaint)
+        canvas.drawArc(arcRect, startDeg, sweepTotal, false, trackPaint)
 
-        innerRingPaint.strokeWidth = dp(1.2f)
-        canvas.drawCircle(cx, cy, innerR, innerRingPaint)
-
-        // 4. Rotating Orbital Scan Sweep (while listening, solving, or holding 45s)
+        // 4. Active Rotating Reticle Arc (inner track)
         if (isActiveRunning || stageBadge == "WAITING" || stageBadge == "FINISHING") {
-            val scanR = innerR - dp(5f)
-            scanRect.set(cx - scanR, cy - scanR, cx + scanR, cy + scanR)
-            scanPaint.strokeWidth = dp(2.4f)
-            scanPaint.color = (accent and 0x00FFFFFF) or (0xAA shl 24)
-            canvas.drawArc(scanRect, scanAngle - 90f, 75f, false, scanPaint)
-            scanPaint.color = (accent and 0x00FFFFFF) or (0x44 shl 24)
-            canvas.drawArc(scanRect, scanAngle + 90f, 55f, false, scanPaint)
+            innerArcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+            scanPaint.strokeWidth = dp(2.0f)
+            val rotStart = startDeg + phase * (sweepTotal - 55f)
+            scanPaint.color = (accent and 0x00FFFFFF) or (0xB8 shl 24)
+            canvas.drawArc(innerArcRect, rotStart, 55f, false, scanPaint)
         }
 
-        // 5. Neon Gradient Progress Arc + Glowing Leading Orb
-        val sweep = (displayPercent / 100f) * 360f
+        // 5. Electric Mint -> Plasma Cyan Progress Arc + Glowing Tip
+        val sweep = (displayPercent / 100f) * sweepTotal
         if (sweep > 0.5f) {
-            progressPaint.strokeWidth = dp(10.5f)
-            val gradColors = when {
+            progressPaint.strokeWidth = dp(9.5f)
+            val colors = when {
                 stageBadge == "FINISHING" -> intArrayOf(
-                    Color.parseColor("#F59E0B"),
-                    Color.parseColor("#FBBF24"),
-                    Color.parseColor("#10B981"),
-                    Color.parseColor("#F59E0B")
-                )
-                stageBadge == "COMPLETE" || planTag.startsWith("FULL") -> intArrayOf(
-                    Color.parseColor("#0EA5E9"),
-                    Color.parseColor("#10B981"),
-                    Color.parseColor("#34D399"),
-                    Color.parseColor("#0EA5E9")
+                    Color.parseColor("#FFB800"),
+                    Color.parseColor("#FFE066"),
+                    Color.parseColor("#00F5A0"),
+                    Color.parseColor("#FFB800")
                 )
                 else -> intArrayOf(
-                    Color.parseColor("#6366F1"),
-                    Color.parseColor("#0EA5E9"),
-                    Color.parseColor("#34D399"),
-                    Color.parseColor("#6366F1")
+                    Color.parseColor("#00D4FF"),
+                    Color.parseColor("#00F5A0"),
+                    Color.parseColor("#5CFFB8"),
+                    Color.parseColor("#00D4FF")
                 )
             }
-            val sg = SweepGradient(cx, cy, gradColors, null)
-            gradMatrix.setRotate(-90f, cx, cy)
+            val sg = SweepGradient(cx, cy, colors, null)
+            gradMatrix.setRotate(startDeg, cx, cy)
             sg.setLocalMatrix(gradMatrix)
             progressPaint.shader = sg
-            canvas.drawArc(arcRect, -90f, sweep, false, progressPaint)
+            canvas.drawArc(arcRect, startDeg, sweep, false, progressPaint)
 
-            // Glowing leading tip orb
-            val tipRad = Math.toRadians((sweep - 90f).toDouble())
+            val tipRad = Math.toRadians((startDeg + sweep).toDouble())
             val tipX = cx + (arcR * cos(tipRad)).toFloat()
             val tipY = cy + (arcR * sin(tipRad)).toFloat()
             orbPaint.color = (accent and 0x00FFFFFF) or (0x66 shl 24)
-            canvas.drawCircle(tipX, tipY, dp(9f), orbPaint)
+            canvas.drawCircle(tipX, tipY, dp(8.5f), orbPaint)
             orbPaint.color = Color.WHITE
-            canvas.drawCircle(tipX, tipY, dp(4f), orbPaint)
+            canvas.drawCircle(tipX, tipY, dp(3.8f), orbPaint)
         }
 
-        // 6. Central Telemetry Typography
-        stageTextPaint.textSize = sp(9.5f)
+        // 6. Central High-Contrast Readout
+        stageTextPaint.textSize = sp(9.0f)
         stageTextPaint.color = accent
-        canvas.drawText(subText, cx, cy - dp(24f), stageTextPaint)
+        canvas.drawText(subText, cx, cy - dp(21f), stageTextPaint)
 
-        mainTextPaint.textSize = if (headlineText.length > 9) sp(18.5f) else sp(23f)
+        mainTextPaint.textSize = if (headlineText.length > 8) sp(18.5f) else sp(22.5f)
         canvas.drawText(headlineText, cx, cy + dp(4f), mainTextPaint)
 
-        pctTextPaint.textSize = sp(13.5f)
-        pctTextPaint.color = if (displayPercent >= 99.5f) Color.parseColor("#34D399") else Color.parseColor("#94A3B8")
-        val pctLabel = "${displayPercent.toInt()}%"
-        canvas.drawText(pctLabel, cx, cy + dp(23f), pctTextPaint)
+        pctTextPaint.textSize = sp(12.5f)
+        pctTextPaint.color = if (displayPercent >= 99.5f) Color.parseColor("#00F5A0") else Color.parseColor("#9BA8BA")
+        canvas.drawText("${displayPercent.toInt()}%", cx, cy + dp(21f), pctTextPaint)
 
-        // 7. Live FULL / PARTIAL Pill inside lower arc when Stage 2 plan is locked
+        // 7. Live FULL / PARTIAL Pill OR Animated Cyber Telemetry Pulse Wave in the bottom opening
         if (planTag.isNotEmpty()) {
             val isFull = planTag.startsWith("FULL")
             pillTextPaint.textSize = sp(9.5f)
             val tw = pillTextPaint.measureText(planTag)
-            val padX = dp(9f)
-            val pillH = dp(18f)
-            val py = cy + dp(31f)
+            val padX = dp(10f)
+            val pillH = dp(19f)
+            val py = cy + arcR - dp(12f)
             pillRect.set(cx - tw * 0.5f - padX, py, cx + tw * 0.5f + padX, py + pillH)
-            pillBgPaint.color = if (isFull) Color.parseColor("#059669") else Color.parseColor("#D97706")
-            canvas.drawRoundRect(pillRect, dp(9f), dp(9f), pillBgPaint)
-            canvas.drawText(planTag, cx, py + dp(12.5f), pillTextPaint)
+            pillBgPaint.color = if (isFull) Color.parseColor("#00F5A0") else Color.parseColor("#FFB800")
+            canvas.drawRoundRect(pillRect, dp(9.5f), dp(9.5f), pillBgPaint)
+            canvas.drawText(planTag, cx, py + dp(13f), pillTextPaint)
+        } else {
+            // Live sine pulse wave across bottom gap
+            wavePath.reset()
+            val waveW = arcR * 1.12f
+            val baseY = cy + arcR - dp(4f)
+            val amp = if (isActiveRunning) dp(5.0f) else dp(1.8f)
+            val steps = 28
+            for (s in 0..steps) {
+                val u = s.toFloat() / steps.toFloat()
+                val x = cx - waveW * 0.5f + u * waveW
+                val env = sin(u * Math.PI).toFloat()
+                val y = baseY + sin((u * 4.0 + phase * 2.0) * Math.PI).toFloat() * amp * env
+                if (s == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+            }
+            wavePaint.strokeWidth = dp(2.0f)
+            wavePaint.color = (accent and 0x00FFFFFF) or (if (isActiveRunning) 0xDD shl 24 else 0x55 shl 24)
+            canvas.drawPath(wavePath, wavePaint)
         }
     }
 }

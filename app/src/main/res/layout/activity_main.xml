@@ -1,24 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_primary"
     android:orientation="vertical">
 
-    <!-- Compact Cyber-Tactical Top Header Bar -->
+    <!-- Sleek Minimal Apex Header Strip -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
-        android:paddingTop="14dp"
+        android:paddingTop="10dp"
         android:paddingEnd="16dp"
-        android:paddingBottom="10dp">
+        android:paddingBottom="8dp">
 
         <ImageView
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:contentDescription="Alpaca Pro"
             android:src="@drawable/ic_launcher_brand" />
 
@@ -38,23 +39,24 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Alpaca Pro"
+                    android:letterSpacing="0.06"
+                    android:text="ALPACA PRO"
                     android:textColor="@color/text_primary"
-                    android:textSize="19sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="7dp"
-                    android:background="@drawable/bg_chip_indigo"
+                    android:background="@drawable/bg_chip_emerald"
                     android:paddingStart="7dp"
-                    android:paddingTop="2dp"
+                    android:paddingTop="1.5dp"
                     android:paddingEnd="7dp"
-                    android:paddingBottom="2dp"
-                    android:text="v4.0"
+                    android:paddingBottom="1.5dp"
+                    android:text="APEX 4.1"
                     android:textColor="@color/accent_cyan"
-                    android:textSize="10sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -63,9 +65,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="● Standby • C++17 4-Wave"
                 android:textColor="@color/text_secondary"
-                android:textSize="11.5sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <TextView
@@ -75,51 +79,56 @@
             android:background="@drawable/bg_chip_amber"
             android:clickable="true"
             android:focusable="true"
-            android:paddingStart="11dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="11dp"
-            android:paddingBottom="6dp"
+            android:paddingStart="10dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="5dp"
             android:text="Fix Battery"
             android:textColor="@color/accent_amber"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 3-Tab Responsive Content Container -->
+    <!-- Fluid Multi-Tab Viewport (fills remaining height cleanly on ALL screen sizes & keyboard states) -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
         <!-- ============================================================= -->
-        <!-- TAB 1: ORBITAL COCKPIT                                        -->
+        <!-- TAB 1: CONTROL DECK                                           -->
         <!-- ============================================================= -->
-        <ScrollView
+        <androidx.core.widget.NestedScrollView
             android:id="@+id/panelCockpit"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipToPadding="false"
             android:fillViewport="true"
+            android:overScrollMode="always"
             android:scrollbars="none">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingStart="16dp"
+                android:paddingStart="14dp"
                 android:paddingTop="4dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="14dp">
+                android:paddingEnd="14dp"
+                android:paddingBottom="24dp">
 
-                <!-- Orbital Reactor Hero Card -->
+                <!-- Apex Reactor Telemetry Card -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_cockpit_card"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:padding="16dp">
+                    android:paddingStart="14dp"
+                    android:paddingTop="14dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="14dp">
 
-                    <!-- 3-Step Visual Match Pipeline -->
+                    <!-- Compact 3-Phase Pipeline Strip -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -133,18 +142,18 @@
                             android:layout_weight="1"
                             android:background="@drawable/bg_step_idle"
                             android:gravity="center"
-                            android:paddingTop="5dp"
-                            android:paddingBottom="5dp"
-                            android:text="1 • Stage 1"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="01 • STAGE 1"
                             android:textColor="@color/text_muted"
-                            android:textSize="10.5sp"
+                            android:textSize="10sp"
                             android:textStyle="bold" />
 
                         <View
-                            android:layout_width="8dp"
+                            android:layout_width="6dp"
                             android:layout_height="1dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
                             android:background="@color/stroke_subtle" />
 
                         <TextView
@@ -154,18 +163,18 @@
                             android:layout_weight="1"
                             android:background="@drawable/bg_step_idle"
                             android:gravity="center"
-                            android:paddingTop="5dp"
-                            android:paddingBottom="5dp"
-                            android:text="2 • Stage 2"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="02 • STAGE 2"
                             android:textColor="@color/text_muted"
-                            android:textSize="10.5sp"
+                            android:textSize="10sp"
                             android:textStyle="bold" />
 
                         <View
-                            android:layout_width="8dp"
+                            android:layout_width="6dp"
                             android:layout_height="1dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
                             android:background="@color/stroke_subtle" />
 
                         <TextView
@@ -175,55 +184,56 @@
                             android:layout_weight="1"
                             android:background="@drawable/bg_step_idle"
                             android:gravity="center"
-                            android:paddingTop="5dp"
-                            android:paddingBottom="5dp"
-                            android:text="3 • 45s Win"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="03 • 45s WIN"
                             android:textColor="@color/text_muted"
-                            android:textSize="10.5sp"
+                            android:textSize="10sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Animated Orbital Reactor Dial -->
+                    <!-- Dynamically Sized Apex 270° Tachometer + Pulse Wave -->
                     <com.alpaca.bot.OrbitalHudView
                         android:id="@+id/orbitalHud"
-                        android:layout_width="204dp"
-                        android:layout_height="204dp"
-                        android:layout_marginTop="10dp" />
-
-                    <!-- Live Status Detail Line -->
-                    <TextView
-                        android:id="@+id/tvStatusDetail"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:gravity="center"
-                        android:text="Tap Launch or open the Floating Widget over WePlay"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12.5sp" />
+                        android:layout_marginTop="8dp" />
 
-                    <!-- Compact 3-Column Telemetry Strip -->
+                    <TextView
+                        android:id="@+id/tvStatusDetail"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:gravity="center"
+                        android:maxLines="2"
+                        android:text="Tap Launch Engine or pin Floating Widget over WePlay"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <!-- 3-Metric Micro Telemetry Strip -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="12dp"
                         android:orientation="horizontal">
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginEnd="5dp"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_subcard"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="8dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="MODE"
                                 android:textColor="@color/text_muted"
-                                android:textSize="9.5sp"
+                                android:textSize="9sp"
                                 android:textStyle="bold" />
 
                             <TextView
@@ -233,27 +243,27 @@
                                 android:layout_marginTop="2dp"
                                 android:text="Solo 1P"
                                 android:textColor="@color/text_primary"
-                                android:textSize="12.5sp"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="5dp"
-                            android:layout_marginEnd="5dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_subcard"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="8dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="FULL WINS"
                                 android:textColor="@color/text_muted"
-                                android:textSize="9.5sp"
+                                android:textSize="9sp"
                                 android:textStyle="bold" />
 
                             <TextView
@@ -262,8 +272,8 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:text="0 Wins"
-                                android:textColor="@color/accent_emerald"
-                                android:textSize="12.5sp"
+                                android:textColor="@color/accent_cyan"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -271,21 +281,21 @@
                             android:id="@+id/cardStatFloat"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="5dp"
+                            android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_subcard"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="8dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="WIDGET"
                                 android:textColor="@color/text_muted"
-                                android:textSize="9.5sp"
+                                android:textSize="9sp"
                                 android:textStyle="bold" />
 
                             <TextView
@@ -294,51 +304,14 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:text="Off"
-                                android:textColor="@color/accent_cyan"
-                                android:textSize="12.5sp"
+                                android:textColor="@color/accent_indigo"
+                                android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Quick Mode Switcher Pill -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="46dp"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_segment_container"
-                    android:orientation="horizontal"
-                    android:padding="4dp">
-
-                    <TextView
-                        android:id="@+id/tabSolo"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_segment_active"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="Solo (1P)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tabTrio"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="Trio Co-op (3P)"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- Primary Tactile Command Dock -->
+                <!-- Tactile Primary Action Dock (High-Contrast Mint Launch + Plasma Widget) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -348,34 +321,103 @@
                     <TextView
                         android:id="@+id/btnStartStop"
                         android:layout_width="0dp"
-                        android:layout_height="56dp"
+                        android:layout_height="54dp"
                         android:layout_marginEnd="10dp"
-                        android:layout_weight="1.5"
+                        android:layout_weight="1.55"
                         android:background="@drawable/bg_btn_start"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
-                        android:text="▶  LAUNCH"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp"
+                        android:letterSpacing="0.04"
+                        android:text="▶  LAUNCH ENGINE"
+                        android:textColor="#04100C"
+                        android:textSize="14.5sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/btnFloat"
                         android:layout_width="0dp"
-                        android:layout_height="56dp"
+                        android:layout_height="54dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_float"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
-                        android:text="Show Widget"
+                        android:text="◎ Widget"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- One-Time Solo Setup Card (ONLY shown when Solo UID & Secret are empty) -->
+                <!-- Bento 2-Tile Mode Selector (Brand-New Interactive Cards!) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:id="@+id/cardModeSolo"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_bento_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <TextView
+                            android:id="@+id/tabSolo"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="SOLO • 1P"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="4-Wave 24-Profile"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/cardModeTrio"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_bento_idle"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <TextView
+                            android:id="@+id/tabTrio"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="TRIO • 3P"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Co-op Borrow + HT"
+                            android:textColor="@color/text_muted"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- One-Time Solo Auto-Setup Banner (ONLY shown when Solo UID & Secret are empty) -->
                 <LinearLayout
                     android:id="@+id/cardFirstTimeSetup"
                     android:layout_width="match_parent"
@@ -383,7 +425,7 @@
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_setup_card"
                     android:orientation="vertical"
-                    android:padding="15dp"
+                    android:padding="14dp"
                     android:visibility="gone">
 
                     <LinearLayout
@@ -397,8 +439,8 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="ONE-TIME SOLO SETUP"
-                            android:textColor="@color/accent_cyan"
-                            android:textSize="11sp"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="10.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -406,12 +448,12 @@
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_chip_indigo"
                             android:paddingStart="8dp"
-                            android:paddingTop="3dp"
+                            android:paddingTop="2dp"
                             android:paddingEnd="8dp"
-                            android:paddingBottom="3dp"
+                            android:paddingBottom="2dp"
                             android:text="WePlay Only"
                             android:textColor="@color/text_primary"
-                            android:textSize="10sp"
+                            android:textSize="9.5sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -419,7 +461,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="5dp"
-                        android:text="Auto-detect UDP + Crazy UID &amp; Secret once"
+                        android:text="Auto-capture UDP 11000 + Crazy UID &amp; Secret once"
                         android:textColor="@color/text_primary"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
@@ -450,7 +492,7 @@
                             android:focusable="true"
                             android:gravity="center"
                             android:text="⚡ Auto-Capture"
-                            android:textColor="@color/text_primary"
+                            android:textColor="#04100C"
                             android:textSize="13sp"
                             android:textStyle="bold" />
 
@@ -484,7 +526,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Listening for WePlay... Open Crazy Alpaca once."
-                            android:textColor="@color/accent_emerald"
+                            android:textColor="@color/accent_cyan"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
@@ -505,7 +547,7 @@
                                 android:focusable="true"
                                 android:gravity="center"
                                 android:text="Open WePlay"
-                                android:textColor="@color/text_primary"
+                                android:textColor="#04100C"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
 
@@ -526,7 +568,7 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Quick Last-Line Telemetry Strip (tap to jump to full Feed tab) -->
+                <!-- Live 1-Line Terminal Ticker (tappable to open full LOGS tab) -->
                 <LinearLayout
                     android:id="@+id/cardQuickFeed"
                     android:layout_width="match_parent"
@@ -542,8 +584,9 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="LIVE"
-                        android:textColor="@color/accent_emerald"
+                        android:fontFamily="monospace"
+                        android:text="● LOG"
+                        android:textColor="@color/accent_cyan"
                         android:textSize="10sp"
                         android:textStyle="bold" />
 
@@ -554,31 +597,34 @@
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
                         android:ellipsize="end"
+                        android:fontFamily="monospace"
                         android:maxLines="1"
-                        android:text="Ready. Tap Launch or open Floating Widget."
+                        android:text="Ready. Tap Launch Engine or pin Widget."
                         android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
-                        android:text="Feed ›"
-                        android:textColor="@color/accent_cyan"
+                        android:text="Open ›"
+                        android:textColor="@color/accent_indigo"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
-        </ScrollView>
+        </androidx.core.widget.NestedScrollView>
 
         <!-- ============================================================= -->
-        <!-- TAB 2: SQUAD & CREDENTIALS (AUTO-SAVING + STORED UDP STRING)  -->
+        <!-- TAB 2: VAULT (CREDENTIALS + STORED UDP STRING + TRIO SQUAD)   -->
         <!-- ============================================================= -->
-        <ScrollView
+        <androidx.core.widget.NestedScrollView
             android:id="@+id/panelSquad"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipToPadding="false"
             android:fillViewport="true"
+            android:overScrollMode="always"
             android:scrollbars="none"
             android:visibility="gone">
 
@@ -586,10 +632,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingStart="16dp"
+                android:paddingStart="14dp"
                 android:paddingTop="4dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="16dp">
+                android:paddingEnd="14dp"
+                android:paddingBottom="28dp">
 
                 <!-- Main Leader Account Card -->
                 <LinearLayout
@@ -608,7 +654,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="MAIN ACCOUNT (LEADER)"
+                            android:text="LEADER ACCOUNT"
                             android:textColor="@color/accent_cyan"
                             android:textSize="11sp"
                             android:textStyle="bold" />
@@ -624,7 +670,7 @@
                             android:paddingEnd="8dp"
                             android:paddingBottom="2dp"
                             android:text="Saved ✓"
-                            android:textColor="@color/accent_emerald"
+                            android:textColor="@color/accent_cyan"
                             android:textSize="10sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
@@ -642,7 +688,7 @@
                             android:focusable="true"
                             android:padding="4dp"
                             android:text="Hide Secret"
-                            android:textColor="@color/accent_cyan"
+                            android:textColor="@color/accent_indigo"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -650,13 +696,15 @@
                     <EditText
                         android:id="@+id/etLeaderUid"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:hint="Leader UID"
+                        android:imeOptions="actionNext"
                         android:inputType="number"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -664,13 +712,15 @@
                     <EditText
                         android:id="@+id/etLeaderSecret"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="Leader Secret"
+                        android:imeOptions="actionDone"
                         android:inputType="textNoSuggestions"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -684,7 +734,7 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
-                <!-- Stored One-Time UDP String Card -->
+                <!-- Stored One-Time UDP String Vault Card (NO textIsSelectable scroll lock!) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -705,7 +755,7 @@
                             android:layout_weight="1"
                             android:text="CAPTURED UDP STRING (ONE-TIME)"
                             android:textColor="@color/text_muted"
-                            android:textSize="11sp"
+                            android:textSize="10.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -720,7 +770,7 @@
                             android:paddingEnd="10dp"
                             android:paddingBottom="3dp"
                             android:text="Copy UDP"
-                            android:textColor="@color/accent_emerald"
+                            android:textColor="@color/accent_cyan"
                             android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -731,6 +781,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:fontFamily="monospace"
                         android:hint="Empty — captured once during Solo Auto-Capture"
                         android:minHeight="48dp"
                         android:paddingStart="14dp"
@@ -740,11 +791,10 @@
                         android:text=""
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
-                        android:textIsSelectable="true"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
-                <!-- Trio Co-op Supporters Card -->
+                <!-- Trio Co-op Supporters Vault Card -->
                 <LinearLayout
                     android:id="@+id/llSupporters"
                     android:layout_width="match_parent"
@@ -764,7 +814,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="TRIO CO-OP SUPPORTERS (3P)"
+                            android:text="TRIO SUPPORTERS (3P)"
                             android:textColor="@color/accent_indigo"
                             android:textSize="11sp"
                             android:textStyle="bold" />
@@ -796,13 +846,15 @@
                     <EditText
                         android:id="@+id/etSup1Uid"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 1 UID"
+                        android:imeOptions="actionNext"
                         android:inputType="number"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -810,13 +862,15 @@
                     <EditText
                         android:id="@+id/etSup1Secret"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 1 Secret"
+                        android:imeOptions="actionNext"
                         android:inputType="textNoSuggestions"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -833,13 +887,15 @@
                     <EditText
                         android:id="@+id/etSup2Uid"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 2 UID"
+                        android:imeOptions="actionNext"
                         android:inputType="number"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
@@ -847,32 +903,34 @@
                     <EditText
                         android:id="@+id/etSup2Secret"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="Supporter 2 Secret"
+                        android:imeOptions="actionDone"
                         android:inputType="textNoSuggestions"
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
+                        android:singleLine="true"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_muted"
                         android:textSize="14sp" />
                 </LinearLayout>
             </LinearLayout>
-        </ScrollView>
+        </androidx.core.widget.NestedScrollView>
 
         <!-- ============================================================= -->
-        <!-- TAB 3: FULL-HEIGHT LIVE TELEMETRY TERMINAL FEED               -->
+        <!-- TAB 3: FULL-HEIGHT LIVE TERMINAL LOGS                         -->
         <!-- ============================================================= -->
         <LinearLayout
             android:id="@+id/panelFeed"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="vertical"
-            android:paddingStart="16dp"
+            android:paddingStart="14dp"
             android:paddingTop="4dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="12dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="10dp"
             android:visibility="gone">
 
             <LinearLayout
@@ -890,9 +948,9 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="LIVE TELEMETRY"
+                    android:text="LIVE TERMINAL"
                     android:textColor="@color/accent_cyan"
-                    android:textSize="11.5sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -921,7 +979,7 @@
                     android:focusable="true"
                     android:padding="4dp"
                     android:text="Copy"
-                    android:textColor="@color/accent_cyan"
+                    android:textColor="@color/accent_indigo"
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
@@ -938,14 +996,17 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <ScrollView
+            <!-- Buttery NestedScrollView without textIsSelectable touch-locking! -->
+            <androidx.core.widget.NestedScrollView
                 android:id="@+id/svLog"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_marginTop="10dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_terminal_box"
+                android:clipToPadding="false"
                 android:fadeScrollbars="false"
+                android:overScrollMode="always"
                 android:padding="14dp"
                 android:scrollbars="vertical">
 
@@ -955,22 +1016,23 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
                     android:lineSpacingExtra="6dp"
-                    android:text="Ready. Tap Launch or open the Floating Widget over WePlay."
-                    android:textColor="#E2E8F0"
-                    android:textIsSelectable="true"
+                    android:paddingBottom="16dp"
+                    android:text="Ready. Tap Launch Engine or pin the Floating Widget over WePlay."
+                    android:textColor="#D9E2EC"
                     android:textSize="12.5sp" />
-            </ScrollView>
+            </androidx.core.widget.NestedScrollView>
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Floating Cyber Bottom Navigation Dock (Thumb-Friendly 3-Tab Switcher) -->
+    <!-- Floating Capsule Bottom Navigation Bar (Auto-hides while keyboard is open so typing never clips!) -->
     <LinearLayout
+        android:id="@+id/navBarContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingStart="16dp"
+        android:paddingStart="14dp"
         android:paddingTop="6dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="12dp">
+        android:paddingEnd="14dp"
+        android:paddingBottom="10dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -989,8 +1051,8 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="⚡ Cockpit"
-                android:textColor="@color/text_primary"
+                android:text="⚡ Control"
+                android:textColor="@color/accent_cyan"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />
 
@@ -1002,7 +1064,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="◎ Squad"
+                android:text="◈ Vault"
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />
@@ -1015,7 +1077,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="▤ Feed"
+                android:text="⌘ Logs"
                 android:textColor="@color/text_secondary"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />

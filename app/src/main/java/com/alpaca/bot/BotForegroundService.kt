@@ -46,6 +46,23 @@ object BotEngineController {
         } catch (_: Exception) {}
     }
 
+    fun resumeIfNeeded(ctx: Context): Boolean {
+        val appCtx = ctx.applicationContext
+        if (BotLogBus.running.value) return false
+        val hasCp = MatchCheckpointPrefs.loadFresh(appCtx) != null
+        val wasRunning = MatchCheckpointPrefs.wasEngineRunning(appCtx)
+        if (!hasCp && !wasRunning) return false
+        val i = Intent(appCtx, BotForegroundService::class.java).apply {
+            action = BotForegroundService.ACTION_RESUME_OR_KEEP_ALIVE
+        }
+        return try {
+            ContextCompat.startForegroundService(appCtx, i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun onWidgetManuallyClosed(ctx: Context) {
         val appCtx = ctx.applicationContext
         WidgetPrefs.setPinned(appCtx, false)
@@ -542,12 +559,17 @@ class BotForegroundService : Service() {
         // 3. Else if engine was actively running/listening (Waiting / Trio) -> AUTO-RECONNECT immediately (never fall back to idle 0%)!
         if (intent == null || intent.action == ACTION_RESUME_OR_KEEP_ALIVE) {
             ensurePinnedWidgetVisible()
-            val cp = if (!BotLogBus.running.value) MatchCheckpointPrefs.loadFresh(this) else null
+            if (BotLogBus.running.value) {
+                val p = BotLogBus.progress.value
+                startAsForeground(BotLogBus.status.value, p.clearedBlocks, p.totalBlocks, indeterminate = false)
+                return START_STICKY
+            }
+            val cp = MatchCheckpointPrefs.loadFresh(this)
             if (cp != null) {
                 return launchEngine(resumeCp = cp)
             }
-            if (!BotLogBus.running.value && MatchCheckpointPrefs.wasEngineRunning(this)) {
-                BotLogBus.log("Auto-Reconnected after background restart ✓")
+            if (MatchCheckpointPrefs.wasEngineRunning(this)) {
+                BotLogBus.log("Auto-Reconnected after restart ✓")
                 return launchEngine(resumeCp = null)
             }
             if (WidgetPrefs.isPinned(this)) {

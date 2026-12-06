@@ -158,7 +158,7 @@ object MatchCheckpointPrefs {
         } else {
             ed.remove(KEY_ENGINE_TS)
         }
-        ed.apply()
+        ed.commit()
     }
 
     fun wasEngineRunning(ctx: Context): Boolean {
@@ -167,7 +167,7 @@ object MatchCheckpointPrefs {
         val ts = p.getLong(KEY_ENGINE_TS, 0L)
         val age = System.currentTimeMillis() - ts
         if (ts <= 0L || age < -5_000L || age > MAX_ENGINE_AGE_MS) {
-            p.edit().putBoolean(KEY_ENGINE_RUNNING, false).apply()
+            p.edit().putBoolean(KEY_ENGINE_RUNNING, false).commit()
             return false
         }
         return true
@@ -204,7 +204,7 @@ object MatchCheckpointPrefs {
                 .putInt(KEY_CURSOR_IDX, 0)
                 .putInt(KEY_CURSOR_CLR, cp.uiCleared)
                 .putLong(KEY_CURSOR_TS, cp.savedAtMs)
-                .apply()
+                .commit()
         } catch (_: Exception) {}
     }
 
@@ -221,7 +221,7 @@ object MatchCheckpointPrefs {
                 .putInt(KEY_CURSOR_CLR, uiCleared)
                 .putLong(KEY_CURSOR_TS, now)
                 .putLong(KEY_ENGINE_TS, now)
-                .apply()
+                .commit()
         } catch (_: Exception) {}
     }
 
@@ -275,7 +275,7 @@ object MatchCheckpointPrefs {
             .remove(KEY_CURSOR_IDX)
             .remove(KEY_CURSOR_CLR)
             .remove(KEY_CURSOR_TS)
-            .apply()
+            .commit()
     }
 
     fun clear(ctx: Context) {
@@ -288,7 +288,7 @@ object MatchCheckpointPrefs {
             .remove(KEY_CURSOR_IDX)
             .remove(KEY_CURSOR_CLR)
             .remove(KEY_CURSOR_TS)
-            .apply()
+            .commit()
     }
 
     private fun encodeBlocks(list: List<BlockInfo>): JSONArray {

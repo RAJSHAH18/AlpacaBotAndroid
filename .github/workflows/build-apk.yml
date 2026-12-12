@@ -41,7 +41,13 @@ jobs:
           fi
 
       - name: Build Clean Release APK (Non-Debuggable + -O3 Native ARM64 C++17 Solver)
-        run: gradle assembleRelease --stacktrace
+        run: |
+          for i in 1 2 3; do
+            gradle assembleRelease --stacktrace && break
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            echo "Transient Gradle/Maven error (attempt $i/3) — retrying in 12s..."
+            sleep 12
+          done
 
       - name: Rename Release APK for direct download
         run: cp app/build/outputs/apk/release/app-release.apk AlpacaPro-v5.3.apk

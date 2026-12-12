@@ -11,18 +11,46 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
+data class WarehouseTile(
+    val blockId: String,
+    val tileType: Int,
+    val ownerTag: String    // "YOU", "S1", "S2"
+)
+
 data class BoardFxEvent(
     val seq: Long,
-    val kind: Int,          // 1=PICK, 2=TRIPLET_MATCH, 3=HOT_TIME
+    val kind: Int,          // 1=PICK(pile->tray), 2=TRIPLET_MATCH, 3=HOT_TIME, 4=WH_PUSH(tray/sup->wh), 5=WH_PULL(wh->tray)
     val blockIdx: Int,
     val tileType: Int,
-    val targetSlot: Int,
+    val targetSlot: Int,    // tray slot (0..6) or warehouse slot (0..2)
+    val sourceSlot: Int = -1,
+    val ownerTag: String = "",
     val createdMs: Long
+)
+
+private data class RecordedStep(
+    val kind: Int,          // 1=TOUCH, 2=WH_PUSH, 3=WH_PULL, 4=HOT_TIME
+    val blockId: String,
+    val tileType: Int,
+    val ownerRole: String = "LEADER"
+)
+
+private data class RecordedMatch(
+    val isTrio: Boolean,
+    val stageTitle: String,
+    val blocks: List<BlockInfo>,
+    val steps: List<RecordedStep>,
+    val isFull: Boolean,
+    val timeLabel: String,
+    val profile: String
 )
 
 data class LiveBoardSnapshot(
     val version: Long = 0L,
     val isDemo: Boolean = false,
+    val isReplay: Boolean = false,
+    val isTrioBoard: Boolean = false,
+    val hasRecordedMatch: Boolean = false,
     val stageBadge: String = "READY",
     val stageTitle: String = "Standby",
     val blocks: List<BlockInfo> = emptyList(),
@@ -34,6 +62,7 @@ data class LiveBoardSnapshot(
     val remByType: IntArray = IntArray(17),   // Real-time remaining count per type (1..16)
     val openByType: IntArray = IntArray(17),  // Real-time clickable/open count per type (1..16)
     val trayTypes: List<Int> = emptyList(),
+    val warehouseTiles: List<WarehouseTile> = emptyList(),
     val diamondCharge: Int = 0,  // 0..5 Hot Time Diamond triplet counter
     val lastPickedIdx: Int = -1,
     val lastPickedType: Int = 0,
@@ -46,7 +75,7 @@ data class LiveBoardSnapshot(
 object LiveBoardBus {
     private val lock = Any()
     private val demoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var demoJob: Job? = null
+    private var playbackJob: Job? = null
 
     private var blocks: List<BlockInfo> = emptyList()
     private var idToIdx: HashMap<String, Int> = HashMap()
@@ -54,11 +83,14 @@ object LiveBoardBus {
     private var coveredBy: Array<IntArray> = emptyArray()
     private var removed: BooleanArray = BooleanArray(0)
     private val tray: ArrayList<Int> = ArrayList(8)
+    private val warehouse: ArrayList<WarehouseTile> = ArrayList(4)
     private val fxRing: ArrayDeque<BoardFxEvent> = ArrayDeque(24)
 
     private var stageBadge: String = "READY"
     private var stageTitle: String = "Standby"
     private var isDemoMode: Boolean = false
+    private var isReplayMode: Boolean = false
+    private var isTrioBoard: Boolean = false
     private var clearedCount: Int = 0
     private var diamondCharge: Int = 0
     private var maxLayer: Int = 0
@@ -67,12 +99,28 @@ object LiveBoardBus {
     private var versionSeq: Long = 0L
     private var fxSeq: Long = 0L
 
+    // Real Last-Match Recorder (records Stage 2 boards >= 30 blocks for instant 1:1 replay!)
+    private var recordingBlocks: List<BlockInfo>? = null
+    private var recordingIsTrio: Boolean = false
+    private var recordingStageTitle: String = "Stage 2"
+    private val recordingSteps: ArrayList<RecordedStep> = ArrayList(280)
+    @Volatile private var lastSavedMatch: RecordedMatch? = null
+
     private val _snapshot = MutableStateFlow(LiveBoardSnapshot())
     val snapshot: StateFlow<LiveBoardSnapshot> = _snapshot
 
-    fun loadBoard(stageBadgeIn: String, stageTitleIn: String, newBlocks: List<BlockInfo>, isDemo: Boolean = false) {
+    fun hasLastMatchReplay(): Boolean = lastSavedMatch != null
+
+    fun loadBoard(
+        stageBadgeIn: String,
+        stageTitleIn: String,
+        newBlocks: List<BlockInfo>,
+        isDemo: Boolean = false,
+        isReplay: Boolean = false,
+        isTrio: Boolean = false
+    ) {
         try {
-            if (!isDemo) stopDemo()
+            if (!isDemo && !isReplay) stopDemo()
             val topo = BoardGraph.buildTopology(newBlocks)
             val map = HashMap<String, Int>(newBlocks.size * 2)
             var mLayer = 0
@@ -87,24 +135,30 @@ object LiveBoardBus {
                 coveredBy = topo.coveredBy
                 removed = BooleanArray(newBlocks.size)
                 tray.clear()
+                warehouse.clear()
                 fxRing.clear()
                 stageBadge = stageBadgeIn
                 stageTitle = stageTitleIn
                 isDemoMode = isDemo
+                isReplayMode = isReplay
+                isTrioBoard = isTrio
                 clearedCount = 0
                 diamondCharge = 0
                 maxLayer = mLayer
                 lastPickedIdx = -1
                 lastPickedType = 0
+
+                if (!isDemo && !isReplay && newBlocks.size >= 30) {
+                    recordingBlocks = newBlocks.toList()
+                    recordingIsTrio = isTrio
+                    recordingStageTitle = stageTitleIn
+                    recordingSteps.clear()
+                }
                 publishLocked()
             }
         } catch (_: Throwable) {}
     }
 
-    /**
-     * Exact WePlay HandArea.calculateInsertIndex() from c_2.txt:
-     * Inserts adjacent to the last matching tile of the same type, or appends to end.
-     */
     private fun calcTrayInsertIndexLocked(t: Int): Int {
         for (i in tray.indices) {
             if (i + 1 == tray.size) return i + 1
@@ -113,7 +167,25 @@ object LiveBoardBus {
         return tray.size
     }
 
-    fun onTileTouched(blockId: String) {
+    private fun checkAndClearTripletLocked(triggerIdx: Int, now: Long) {
+        var matchPos = -1
+        for (k in 0 until (tray.size - 2)) {
+            if (tray[k] == tray[k + 1] && tray[k] == tray[k + 2]) {
+                matchPos = k
+                break
+            }
+        }
+        if (matchPos >= 0) {
+            val mType = tray[matchPos]
+            tray.removeAt(matchPos + 2)
+            tray.removeAt(matchPos + 1)
+            tray.removeAt(matchPos)
+            if (mType == 1) diamondCharge = (diamondCharge + 1).coerceAtMost(5)
+            pushFxLocked(BoardFxEvent(++fxSeq, 2, triggerIdx, mType, matchPos.coerceIn(0, 6), -1, "", now + 115L))
+        }
+    }
+
+    fun onTileTouched(blockId: String, recordStep: Boolean = true) {
         try {
             synchronized(lock) {
                 val idx = idToIdx[blockId] ?: return
@@ -124,62 +196,112 @@ object LiveBoardBus {
                 lastPickedIdx = idx
                 lastPickedType = t
 
+                if (recordStep && !isDemoMode && !isReplayMode && recordingBlocks != null) {
+                    recordingSteps.add(RecordedStep(1, blockId, t, "LEADER"))
+                }
+
                 val now = System.currentTimeMillis()
                 val insertPos = calcTrayInsertIndexLocked(t)
                 if (tray.size < 7) {
                     tray.add(insertPos.coerceIn(0, tray.size), t)
                 }
                 val targetSlot = insertPos.coerceIn(0, 6)
-                pushFxLocked(BoardFxEvent(++fxSeq, 1, idx, t, targetSlot, now))
+                pushFxLocked(BoardFxEvent(++fxSeq, 1, idx, t, targetSlot, -1, "", now))
+                checkAndClearTripletLocked(idx, now)
+                publishLocked()
+            }
+        } catch (_: Throwable) {}
+    }
 
-                // Exact HandArea.findThreeBlock() check
-                var matchPos = -1
-                for (k in 0 until (tray.size - 2)) {
-                    if (tray[k] == tray[k + 1] && tray[k] == tray[k + 2]) {
-                        matchPos = k
-                        break
+    fun onWarehousePush(blockId: String, tileType: Int, ownerRole: String, recordStep: Boolean = true) {
+        try {
+            synchronized(lock) {
+                if (blocks.isEmpty()) return
+                val tag = when (ownerRole) {
+                    "SUPPORTER1" -> "S1"
+                    "SUPPORTER2" -> "S2"
+                    else -> "YOU"
+                }
+                val resolvedType = if (tileType in 1..16) {
+                    tileType
+                } else {
+                    val bIdx = idToIdx[blockId]
+                    if (bIdx != null && bIdx in blocks.indices) blocks[bIdx].type else 1
+                }
+
+                if (recordStep && !isDemoMode && !isReplayMode && recordingBlocks != null) {
+                    recordingSteps.add(RecordedStep(2, blockId, resolvedType, ownerRole))
+                }
+
+                var fromTraySlot = -1
+                if (tag == "YOU") {
+                    val tPos = tray.indexOf(resolvedType)
+                    if (tPos >= 0) {
+                        fromTraySlot = tPos
+                        tray.removeAt(tPos)
                     }
                 }
-                if (matchPos >= 0) {
-                    val mType = tray[matchPos]
-                    tray.removeAt(matchPos + 2)
-                    tray.removeAt(matchPos + 1)
-                    tray.removeAt(matchPos)
-                    if (mType == 1) diamondCharge = (diamondCharge + 1).coerceAtMost(5)
-                    pushFxLocked(BoardFxEvent(++fxSeq, 2, idx, mType, matchPos.coerceIn(0, 6), now + 110L))
-                }
+                // Keep max 3 slots matching WePlay STORAGE_AREA_INFO
+                warehouse.removeAll { it.blockId == blockId }
+                if (warehouse.size >= 3) warehouse.removeAt(0)
+                val targetWhSlot = warehouse.size.coerceIn(0, 2)
+                warehouse.add(WarehouseTile(blockId, resolvedType, tag))
+                isTrioBoard = true
+
+                val now = System.currentTimeMillis()
+                pushFxLocked(BoardFxEvent(++fxSeq, 4, -1, resolvedType, targetWhSlot, fromTraySlot, tag, now))
                 publishLocked()
             }
         } catch (_: Throwable) {}
     }
 
-    /**
-     * Reconciles 3D Map pile + 7-slot Hand Tray directly to WePlay's live CMD_SYNC response!
-     */
-    fun syncFromServer(livePileIds: Set<String>, liveHandTypes: List<Int>?) {
+    fun onWarehousePull(blockId: String, fallbackType: Int = 0, recordStep: Boolean = true) {
         try {
             synchronized(lock) {
                 if (blocks.isEmpty()) return
-                var clr = 0
-                for (i in blocks.indices) {
-                    val stillOnServer = livePileIds.contains(blocks[i].id)
-                    removed[i] = !stillOnServer
-                    if (!stillOnServer) clr++
+                val wPos = warehouse.indexOfFirst { it.blockId == blockId }
+                val pulled = if (wPos >= 0) {
+                    warehouse.removeAt(wPos)
+                } else if (warehouse.isNotEmpty()) {
+                    warehouse.removeAt(0)
+                } else null
+
+                val t = pulled?.tileType ?: if (fallbackType in 1..16) {
+                    fallbackType
+                } else {
+                    val bIdx = idToIdx[blockId]
+                    if (bIdx != null && bIdx in blocks.indices) blocks[bIdx].type else 0
                 }
-                clearedCount = clr
-                if (liveHandTypes != null) {
-                    tray.clear()
-                    for (t in liveHandTypes.take(7)) tray.add(t)
+                if (t !in 1..16) {
+                    publishLocked()
+                    return
                 }
+
+                if (recordStep && !isDemoMode && !isReplayMode && recordingBlocks != null) {
+                    recordingSteps.add(RecordedStep(3, blockId, t, "LEADER"))
+                }
+
+                val now = System.currentTimeMillis()
+                val insertPos = calcTrayInsertIndexLocked(t)
+                if (tray.size < 7) {
+                    tray.add(insertPos.coerceIn(0, tray.size), t)
+                }
+                val targetSlot = insertPos.coerceIn(0, 6)
+                val srcWhSlot = if (wPos >= 0) wPos.coerceIn(0, 2) else 0
+                pushFxLocked(BoardFxEvent(++fxSeq, 5, -1, t, targetSlot, srcWhSlot, pulled?.ownerTag ?: "YOU", now))
+                checkAndClearTripletLocked(-1, now)
                 publishLocked()
             }
         } catch (_: Throwable) {}
     }
 
-    fun onHotTime(elimType: Int) {
+    fun onHotTime(elimType: Int, recordStep: Boolean = true) {
         try {
             synchronized(lock) {
                 if (blocks.isEmpty()) return
+                if (recordStep && !isDemoMode && !isReplayMode && recordingBlocks != null) {
+                    recordingSteps.add(RecordedStep(4, "", elimType, "LEADER"))
+                }
                 val now = System.currentTimeMillis()
                 var hitAny = false
                 for (i in blocks.indices) {
@@ -192,18 +314,30 @@ object LiveBoardBus {
                 tray.clear()
                 diamondCharge = 0
                 if (hitAny) {
-                    pushFxLocked(BoardFxEvent(++fxSeq, 3, -1, elimType, 3, now))
+                    pushFxLocked(BoardFxEvent(++fxSeq, 3, -1, elimType, 3, -1, "", now))
                 }
                 publishLocked()
             }
         } catch (_: Throwable) {}
     }
 
-    fun onMatchFinished(isFull: Boolean) {
+    fun onMatchFinished(isFull: Boolean, timeLabel: String = "", profile: String = "") {
         try {
             synchronized(lock) {
                 stageBadge = "COMPLETE"
                 stageTitle = if (isFull) "Full Clear ✓" else "Match Done"
+                val recB = recordingBlocks
+                if (!isDemoMode && !isReplayMode && recB != null && recordingSteps.isNotEmpty()) {
+                    lastSavedMatch = RecordedMatch(
+                        isTrio = recordingIsTrio,
+                        stageTitle = recordingStageTitle,
+                        blocks = recB,
+                        steps = recordingSteps.toList(),
+                        isFull = isFull,
+                        timeLabel = timeLabel,
+                        profile = profile
+                    )
+                }
                 publishLocked()
             }
         } catch (_: Throwable) {}
@@ -219,10 +353,13 @@ object LiveBoardBus {
                 coveredBy = emptyArray()
                 removed = BooleanArray(0)
                 tray.clear()
+                warehouse.clear()
                 fxRing.clear()
                 stageBadge = "READY"
                 stageTitle = "Standby"
                 isDemoMode = false
+                isReplayMode = false
+                isTrioBoard = false
                 clearedCount = 0
                 diamondCharge = 0
                 maxLayer = 0
@@ -233,16 +370,64 @@ object LiveBoardBus {
         } catch (_: Throwable) {}
     }
 
-    fun isDemoRunning(): Boolean = demoJob?.isActive == true
+    fun isDemoRunning(): Boolean = playbackJob?.isActive == true
 
     fun stopDemo() {
-        demoJob?.cancel()
-        demoJob = null
+        playbackJob?.cancel()
+        playbackJob = null
     }
 
     /**
-     * Authentic Crazy Alpaca 5-Layer Diamond-Crown Preview Pattern using exact WePlay
-     * row (X, 16u) and col (Y, 20u) coordinates & all 16 verified tile types!
+     * Replays the user's ACTUAL LAST REAL STAGE 2 MATCH in full 3D (board + every move + Warehouse + Hot Time)!
+     * Returns true if a real match replay started, or false if no real match has been played yet.
+     */
+    fun startLastMatchReplay(fastSpeed: Boolean = false, onComplete: (Boolean, Int, Int, String, String) -> Unit): Boolean {
+        val rec = lastSavedMatch ?: return false
+        stopDemo()
+        loadBoard(
+            stageBadgeIn = "REPLAY",
+            stageTitleIn = "Last Match Replay",
+            newBlocks = rec.blocks,
+            isDemo = false,
+            isReplay = true,
+            isTrio = rec.isTrio
+        )
+
+        val stepDelayMs = if (fastSpeed) 55L else 105L
+        playbackJob = demoScope.launch {
+            delay(320L)
+            for (st in rec.steps) {
+                if (!isActive || !isReplayMode) return@launch
+                when (st.kind) {
+                    1 -> {
+                        onTileTouched(st.blockId, recordStep = false)
+                        delay(stepDelayMs)
+                    }
+                    2 -> {
+                        onWarehousePush(st.blockId, st.tileType, st.ownerRole, recordStep = false)
+                        delay(stepDelayMs + 120L)
+                    }
+                    3 -> {
+                        onWarehousePull(st.blockId, st.tileType, recordStep = false)
+                        delay(stepDelayMs + 120L)
+                    }
+                    4 -> {
+                        onHotTime(st.tileType, recordStep = false)
+                        delay(stepDelayMs + 280L)
+                    }
+                }
+            }
+            if (isActive && isReplayMode) {
+                onMatchFinished(rec.isFull, rec.timeLabel, rec.profile)
+                onComplete(rec.isFull, clearedCount, rec.blocks.size, rec.timeLabel, rec.profile)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Showcase Demo Preview (used only before first real match is played):
+     * Demonstrates 5-Layer Crown 3D depth, Yarn (11) & all 16 types, AND Trio Shared Warehouse borrow!
      */
     fun startDemoPreview(onDemoComplete: () -> Unit) {
         stopDemo()
@@ -298,17 +483,31 @@ object LiveBoardBus {
             demoBlocks.add(BlockInfo(i, "demo-$i", ly, rw, cl, types[i], 0))
         }
 
-        loadBoard("STAGE 2", "3D Live Preview", demoBlocks, isDemo = true)
+        loadBoard("STAGE 2", "3D Live Demo", demoBlocks, isDemo = true, isReplay = false, isTrio = true)
 
-        demoJob = demoScope.launch {
+        playbackJob = demoScope.launch {
             delay(320L)
-            for (idx in pickOrder) {
+            for ((stepIdx, idx) in pickOrder.withIndex()) {
                 if (!isActive || !isDemoMode) return@launch
-                onTileTouched("demo-$idx")
-                delay(135L)
+                if (stepIdx == 10) {
+                    // Showcase Trio Supporter S1 donating a Yarn tile into Shared Warehouse
+                    onWarehousePush("demo-wh-s1", 11, "SUPPORTER1", recordStep = false)
+                    delay(220L)
+                } else if (stepIdx == 18) {
+                    // Showcase Supporter S2 donating a Cheese tile into Shared Warehouse
+                    onWarehousePush("demo-wh-s2", 6, "SUPPORTER2", recordStep = false)
+                    delay(220L)
+                } else if (stepIdx == 32) {
+                    // Showcase Leader pulling S1 tile cleanly out of Warehouse
+                    synchronized(lock) { warehouse.removeAll { it.blockId == "demo-wh-s1" }; publishLocked() }
+                } else if (stepIdx == 44) {
+                    synchronized(lock) { warehouse.removeAll { it.blockId == "demo-wh-s2" }; publishLocked() }
+                }
+                onTileTouched("demo-$idx", recordStep = false)
+                delay(130L)
             }
             if (isActive && isDemoMode) {
-                onMatchFinished(true)
+                onMatchFinished(true, "45.2s / 45s", "3D Demo Preview")
                 onDemoComplete()
             }
         }
@@ -346,6 +545,9 @@ object LiveBoardBus {
         _snapshot.value = LiveBoardSnapshot(
             version = ++versionSeq,
             isDemo = isDemoMode,
+            isReplay = isReplayMode,
+            isTrioBoard = isTrioBoard,
+            hasRecordedMatch = (lastSavedMatch != null),
             stageBadge = stageBadge,
             stageTitle = stageTitle,
             blocks = blocks,
@@ -357,6 +559,7 @@ object LiveBoardBus {
             remByType = remCounts,
             openByType = openCounts,
             trayTypes = tray.toList(),
+            warehouseTiles = warehouse.toList(),
             diamondCharge = diamondCharge,
             lastPickedIdx = lastPickedIdx,
             lastPickedType = lastPickedType,

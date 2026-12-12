@@ -532,4 +532,157 @@ object FloatingControlOverlay {
         btnToggle = null
         _visibleFlow.value = false
     }
+
+    private var bannerView: LinearLayout? = null
+    private var bannerWm: WindowManager? = null
+    private var bannerHideRun: Runnable? = null
+
+    /**
+     * Shows a sleek, animated, non-blocking Completion Toast Pill right OVER WePlay!
+     * Uses FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE so it never blocks game taps.
+     * Falls back to a clean Android Toast if overlay permission isn't granted.
+     */
+    fun showCompletionBannerOverWePlay(
+        ctx: Context,
+        isFull: Boolean,
+        cleared: Int,
+        total: Int,
+        timeLabel: String,
+        wins: Int
+    ) {
+        val appCtx = ctx.applicationContext
+        mainHandler.post {
+            val pct = if (total > 0) ((cleared * 100) / total).coerceIn(0, 100) else 100
+            val titleTxt = if (isFull) "🏆 FULL PUZZLE CLEARED ✓" else "⚡ STAGE 2 COMPLETE"
+            val tPart = if (timeLabel.isNotBlank()) " • $timeLabel" else ""
+            val subTxt = if (total > 0) {
+                "$cleared/$total Blocks ($pct%)$tPart • 🔥 $wins Win${if (wins == 1) "" else "s"}"
+            } else {
+                "Match Complete$tPart • Auto-Stopped"
+            }
+
+            if (!canDraw(appCtx)) {
+                Toast.makeText(appCtx, "$titleTxt — $subTxt", Toast.LENGTH_LONG).show()
+                return@post
+            }
+
+            dismissCompletionBannerNow()
+
+            val overlayCtx: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+                    val defDisp = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                    if (defDisp != null) {
+                        appCtx.createDisplayContext(defDisp)
+                            .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                    } else appCtx
+                } catch (_: Exception) { appCtx }
+            } else appCtx
+
+            val winMgr = overlayCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val metrics = appCtx.resources.displayMetrics
+            val dp = metrics.density
+            fun Int.dp(): Int = (this * dp).toInt()
+
+            val accentHex = if (isFull) "#00F5A0" else "#FFB800"
+            val bgStart = if (isFull) "#F2071D18" else "#F2201606"
+            val bgEnd = if (isFull) "#F2091522" else "#F2141008"
+
+            val card = LinearLayout(appCtx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16.dp(), 11.dp(), 16.dp(), 11.dp())
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(Color.parseColor(bgStart), Color.parseColor(bgEnd))
+                ).apply {
+                    cornerRadius = 20.dp().toFloat()
+                    setStroke(2.dp(), Color.parseColor(accentHex))
+                }
+                elevation = 20.dp().toFloat()
+                alpha = 0f
+                translationY = -44f * dp
+            }
+
+            val tvT = TextView(appCtx).apply {
+                text = titleTxt
+                textSize = 13.5f
+                setTextColor(Color.parseColor(accentHex))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }
+            val tvS = TextView(appCtx).apply {
+                text = subTxt
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#EEF5FC"))
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setPadding(0, 2.dp(), 0, 0)
+            }
+            card.addView(tvT)
+            card.addView(tvS)
+
+            val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val params = WindowManager.LayoutParams(
+                (metrics.widthPixels - 36.dp()).coerceIn(240.dp(), 360.dp()),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                typeFlag,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = 48.dp()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+
+            try {
+                winMgr.addView(card, params)
+                bannerView = card
+                bannerWm = winMgr
+                card.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(300L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.15f))
+                    .start()
+
+                val hideTask = Runnable {
+                    val v = bannerView ?: return@Runnable
+                    v.animate()
+                        .alpha(0f)
+                        .translationY(-36f * dp)
+                        .setDuration(240L)
+                        .withEndAction { dismissCompletionBannerNow() }
+                        .start()
+                }
+                bannerHideRun = hideTask
+                mainHandler.postDelayed(hideTask, 3900L)
+            } catch (_: Exception) {
+                Toast.makeText(appCtx, "$titleTxt — $subTxt", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun dismissCompletionBannerNow() {
+        bannerHideRun?.let { mainHandler.removeCallbacks(it) }
+        bannerHideRun = null
+        val v = bannerView
+        bannerView = null
+        if (v != null) {
+            try { bannerWm?.removeView(v) } catch (_: Exception) {}
+        }
+        bannerWm = null
+    }
+
 }

@@ -361,6 +361,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         @Volatile var planProfile: String = ""
         val uiRemByType = ConcurrentHashMap<Int, Int>()
         val uiBlockTypeById = ConcurrentHashMap<String, Int>()
+        val uiAllBlockTypes = ConcurrentHashMap<String, Int>()
 
         val planReadyEvent = CompletableDeferred<Boolean>()
         val prefixDoneEvent = CompletableDeferred<Boolean>()
@@ -404,9 +405,10 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             uiBlockTypeById.clear()
             for (b in blocks) {
                 uiBlockTypeById[b.id] = b.type
+                uiAllBlockTypes[b.id] = b.type
                 uiRemByType[b.type] = (uiRemByType[b.type] ?: 0) + 1
             }
-            LiveBoardBus.loadBoard(stageBadge, stageTitle, blocks)
+            LiveBoardBus.loadBoard(stageBadge, stageTitle, blocks, isTrio = (roomMode != "SOLO"))
         }
 
         fun recordUiTouch(blockId: String) {
@@ -1141,6 +1143,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                             when (cred.role) {
                                 "SUPPORTER1" -> {
                                     mCtx.sup1Blocks = s2Blocks
+                                    for (b in s2Blocks) mCtx.uiAllBlockTypes[b.id] = b.type
                                     mCtx.planReadyEvent.await()
                                     if (mCtx.supActions.isNotEmpty()) {
                                         executeSupporterActions(sess, "SUPPORTER1", mCtx)
@@ -1148,6 +1151,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                                 }
                                 "SUPPORTER2" -> {
                                     mCtx.sup2Blocks = s2Blocks
+                                    for (b in s2Blocks) mCtx.uiAllBlockTypes[b.id] = b.type
                                     mCtx.planReadyEvent.await()
                                     if (mCtx.supActions.isNotEmpty()) {
                                         executeSupporterActions(sess, "SUPPORTER2", mCtx)
@@ -2963,7 +2967,10 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
                     val ok = sendWithExactRetry(ws, "CMD_CHOOSE_COMMON_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
-                    if (!ok && !ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
+                    if (ok) {
+                        val wt = mCtx.uiAllBlockTypes[cmdItem.blockId] ?: 0
+                        LiveBoardBus.onWarehousePush(cmdItem.blockId, wt, ws.cred.role)
+                    } else if (!ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                 }
                 is ActionCmd.WhPull -> {
                     // Exact three2.py: immediate warehouse pull (153) without extra artificial sleeps
@@ -2973,7 +2980,10 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         .put("rid", ws.rid)
                         .put("uid", cmdItem.uid)
                     val ok = sendWithExactRetry(ws, "CMD_USE_COMMON_BLOCK", p, maxAttempts = 18, retryDelayMs = 75L)
-                    if (!ok && !ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
+                    if (ok) {
+                        val wt = mCtx.uiAllBlockTypes[cmdItem.blockId] ?: 0
+                        LiveBoardBus.onWarehousePull(cmdItem.blockId, wt)
+                    } else if (!ws.isConnected) return BurstOutcome.Dropped(sequence.subList(i, sequence.size))
                 }
                 is ActionCmd.HotTime -> {
                     delay(60L)
@@ -3262,6 +3272,9 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     if (f0 is ActionCmd.Touch) {
                         mCtx.recordUiTouch(f0.blockId)
                         publishBlockProgress(mCtx)
+                    } else if (f0 is ActionCmd.WhPull) {
+                        val wt = mCtx.uiAllBlockTypes[f0.blockId] ?: 0
+                        LiveBoardBus.onWarehousePull(f0.blockId, wt)
                     }
                 }
                 if (usePreHeld && hCode != 200 && hSeq != null) {
@@ -3362,7 +3375,17 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         } else {
             BotLogBus.log("Stage 2 Complete ✓ — Auto-stopped")
         }
-        LiveBoardBus.onMatchFinished(isFull)
+        LiveBoardBus.onMatchFinished(isFull, mCtx.frozenElapsedLabel, mCtx.planProfile)
+        appCtx?.let {
+            FloatingControlOverlay.showCompletionBannerOverWePlay(
+                ctx = it,
+                isFull = isFull,
+                cleared = finalCleared,
+                total = total,
+                timeLabel = mCtx.frozenElapsedLabel,
+                wins = wins
+            )
+        }
         triggerAutoStopAfterCompletion(summary)
     }
 }

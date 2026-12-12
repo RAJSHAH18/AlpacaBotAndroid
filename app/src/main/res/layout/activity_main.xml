@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.4.1"
+                        android:text="APEX 5.5 3D"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -901,7 +901,7 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="▶ Preview"
+                            android:text="▶ Demo"
                             android:textColor="@color/accent_indigo"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />

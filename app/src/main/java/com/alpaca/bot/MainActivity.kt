@@ -538,14 +538,29 @@ class MainActivity : AppCompatActivity() {
             }
             if (LiveBoardBus.isDemoRunning()) {
                 LiveBoardBus.stopDemo()
-                btnMapDemo.text = "▶ Preview"
-                showScenarioToast(ToastTone.CYAN, "Preview Stopped", "Tap Preview anytime to replay")
+                btnMapDemo.text = if (LiveBoardBus.hasLastMatchReplay()) "▶ Replay" else "▶ Demo"
+                showScenarioToast(ToastTone.CYAN, "Playback Stopped", "Tap anytime to watch again")
+            } else if (LiveBoardBus.hasLastMatchReplay()) {
+                btnMapDemo.text = "■ Stop"
+                showScenarioToast(ToastTone.MINT, "Replaying Last Match 3D", "Watching your actual last Stage 2 board & moves")
+                LiveBoardBus.startLastMatchReplay(fastSpeed = false) { isFull, clr, tot, tLbl, prof ->
+                    mainHandler.post {
+                        btnMapDemo.text = "▶ Replay"
+                        if (!isFinishing && !isDestroyed) {
+                            showScenarioToast(
+                                if (isFull) ToastTone.MINT else ToastTone.AMBER,
+                                "Last Match Replay Finished",
+                                "$clr/$tot blocks${if (tLbl.isNotBlank()) " • $tLbl" else ""}"
+                            )
+                        }
+                    }
+                }
             } else {
                 btnMapDemo.text = "■ Stop"
-                showScenarioToast(ToastTone.CYAN, "1:1 3D Crown Preview", "Tap ANY tile mid-clear to test 3-Layer Stack Peek (zero pause!)")
+                showScenarioToast(ToastTone.CYAN, "3D Board + Trio Warehouse Demo", "Play 1 match to unlock real Last Match Replay!")
                 LiveBoardBus.startDemoPreview {
                     mainHandler.post {
-                        btnMapDemo.text = "▶ Preview"
+                        btnMapDemo.text = if (LiveBoardBus.hasLastMatchReplay()) "▶ Replay" else "▶ Demo"
                         if (!isFinishing && !isDestroyed) {
                             deliverOrQueueVictory(
                                 PendingVictory(
@@ -554,7 +569,7 @@ class MainActivity : AppCompatActivity() {
                                     cleared = 63,
                                     total = 63,
                                     timeLabel = "45.2s / 45s",
-                                    profile = "3D Preview • 1:1 Engine",
+                                    profile = "3D Demo • Warehouse + Crown",
                                     wins = BotLogBus.progress.value.sessionWins.coerceAtLeast(1)
                                 )
                             )
@@ -1174,7 +1189,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     tvLiveHeaderState.text = "● Standby • 3D Kinetic • Classic Core"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-                    if (!LiveBoardBus.isDemoRunning()) btnMapDemo.text = "▶ Preview"
+                    if (!LiveBoardBus.isDemoRunning()) btnMapDemo.text = if (LiveBoardBus.hasLastMatchReplay()) "▶ Replay" else "▶ Demo"
                 }
                 val p = BotLogBus.progress.value
                 ambientBackdrop.setThemeMood(p.stageBadge, p.planStatus, isRunning)
@@ -1251,12 +1266,16 @@ class MainActivity : AppCompatActivity() {
                 liveBoard3D.renderSnapshot(snap)
                 miniBoard3D.renderSnapshot(snap)
                 val pillTxt = when {
-                    snap.isDemo -> "3D PREVIEW"
+                    snap.isReplay -> "LAST REPLAY"
+                    snap.isDemo -> "3D DEMO"
                     snap.totalCount == 0 -> "STANDBY"
                     snap.stageBadge == "STAGE 1" -> "STAGE 1"
                     snap.stageBadge == "STAGE 2" -> "STAGE 2 LIVE"
                     snap.stageBadge == "COMPLETE" -> "COMPLETE ✓"
                     else -> snap.stageBadge
+                }
+                if (!BotLogBus.running.value && !LiveBoardBus.isDemoRunning()) {
+                    btnMapDemo.text = if (snap.hasRecordedMatch) "▶ Replay" else "▶ Demo"
                 }
                 tvMapStagePill.text = pillTxt
                 val bg = when {
@@ -1268,7 +1287,7 @@ class MainActivity : AppCompatActivity() {
                 tvMapStagePill.setBackgroundResource(bg)
                 val remLeft = (snap.totalCount - snap.clearedCount).coerceAtLeast(0)
                 tvMapLeftPill.text = "$remLeft LEFT"
-                if (snap.isDemo || BotLogBus.progress.value.totalBlocks == 0) {
+                if (snap.isDemo || snap.isReplay || BotLogBus.progress.value.totalBlocks == 0) {
                     tvMapTimer.text = "${snap.clearedCount}/${snap.totalCount}"
                 }
             }

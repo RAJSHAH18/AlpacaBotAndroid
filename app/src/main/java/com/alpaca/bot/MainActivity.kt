@@ -139,8 +139,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnStoryClose: TextView
     private lateinit var tvStorySentence1: TextView
     private lateinit var tvStorySentence2: TextView
+    private lateinit var llStoryBehindBlock: LinearLayout
     private lateinit var svStoryChips: HorizontalScrollView
     private lateinit var llStoryChips: LinearLayout
+    private lateinit var llStoryNearestBlock: LinearLayout
+    private lateinit var tvStoryNearestHeader: TextView
+    private lateinit var svStoryNearest: HorizontalScrollView
+    private lateinit var llStoryNearest: LinearLayout
     private lateinit var btnStorySpotlightAll: TextView
     private lateinit var btnStoryPeelFloor: TextView
 
@@ -226,8 +231,8 @@ class MainActivity : AppCompatActivity() {
             window.navigationBarColor = Color.TRANSPARENT
         }
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
         }
     }
 
@@ -321,8 +326,13 @@ class MainActivity : AppCompatActivity() {
         btnStoryClose = findViewById(R.id.btnStoryClose)
         tvStorySentence1 = findViewById(R.id.tvStorySentence1)
         tvStorySentence2 = findViewById(R.id.tvStorySentence2)
+        llStoryBehindBlock = findViewById(R.id.llStoryBehindBlock)
         svStoryChips = findViewById(R.id.svStoryChips)
         llStoryChips = findViewById(R.id.llStoryChips)
+        llStoryNearestBlock = findViewById(R.id.llStoryNearestBlock)
+        tvStoryNearestHeader = findViewById(R.id.tvStoryNearestHeader)
+        svStoryNearest = findViewById(R.id.svStoryNearest)
+        llStoryNearest = findViewById(R.id.llStoryNearest)
         btnStorySpotlightAll = findViewById(R.id.btnStorySpotlightAll)
         btnStoryPeelFloor = findViewById(R.id.btnStoryPeelFloor)
 
@@ -516,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         btnStoryBack.setOnClickListener {
             if (storyBackStack.isNotEmpty()) {
                 val prevIdx = storyBackStack.removeAt(storyBackStack.lastIndex)
-                liveBoard3D.inspectBlockByIndex(prevIdx, autoPeelIfHidden = true)
+                liveBoard3D.inspectBlockByIndex(prevIdx, autoPeelIfHidden = true, glideCamera = true)
             }
         }
         btnStorySpotlightAll.setOnClickListener {
@@ -527,7 +537,7 @@ class MainActivity : AppCompatActivity() {
         btnStoryPeelFloor.setOnClickListener {
             val rep = activeStoryReport ?: return@setOnClickListener
             liveBoard3D.peelToLayer(rep.layer)
-            btnMap3D.text = "Peel ✓"
+            btnMap3D.text = "Layers"
             btnMap3D.setBackgroundResource(R.drawable.bg_chip_amber)
             btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
         }
@@ -536,31 +546,26 @@ class MainActivity : AppCompatActivity() {
             liveBoard3D.showTypeIds = next
             miniBoard3D.showTypeIds = next
             if (next) {
-                btnMapIds.text = "IDs ✓"
+                btnMapIds.text = "Nums ✓"
                 btnMapIds.setBackgroundResource(R.drawable.bg_chip_emerald)
                 btnMapIds.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
                 showScenarioToast(ToastTone.MINT, "Server Type IDs Shown", "Corner numbers match exact WePlay block_1..16 IDs")
             } else {
-                btnMapIds.text = "IDs"
+                btnMapIds.text = "Nums"
                 btnMapIds.setBackgroundResource(R.drawable.bg_subcard)
                 btnMapIds.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             }
         }
         btnMapStyle.setOnClickListener {
-            val next = !liveBoard3D.isClassicIvoryStyle
-            liveBoard3D.isClassicIvoryStyle = next
-            miniBoard3D.isClassicIvoryStyle = next
-            if (next) {
-                btnMapStyle.text = "Ivory"
-                btnMapStyle.setBackgroundResource(R.drawable.bg_chip_emerald)
-                btnMapStyle.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-                showScenarioToast(ToastTone.MINT, "Classic Crazy Alpaca Tiles", "3D Ivory Porcelain + Sapphire Diamond styling")
-            } else {
-                btnMapStyle.text = "Neon"
-                btnMapStyle.setBackgroundResource(R.drawable.bg_chip_indigo)
-                btnMapStyle.setTextColor(ContextCompat.getColor(this, R.color.accent_indigo))
-                showScenarioToast(ToastTone.CYAN, "Cyber Neon 3D Tiles", "Dark holographic glass tile styling")
-            }
+            storyBackStack.clear()
+            liveBoard3D.clearInspection(notify = true)
+            liveBoard3D.resetZoom()
+            liveBoard3D.viewMode = BoardViewMode.GAME_1TO1
+            btnMap3D.text = "Normal"
+            btnMap3D.setBackgroundResource(R.drawable.bg_chip_emerald)
+            btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+            tvMapInspectInfo.text = "White = Ready • Grey = Hidden • Tap any tile to X-Ray behind & find nearest match"
+            showScenarioToast(ToastTone.CYAN, "Board View Reset", "Showing full clean 1:1 board")
         }
         btnMap3D.setOnClickListener {
             val nextMode = when (liveBoard3D.viewMode) {
@@ -572,19 +577,19 @@ class MainActivity : AppCompatActivity() {
             miniBoard3D.viewMode = if (nextMode == BoardViewMode.LAYER_PEEL) BoardViewMode.GAME_1TO1 else nextMode
             when (nextMode) {
                 BoardViewMode.GAME_1TO1 -> {
-                    btnMap3D.text = "1:1 ✓"
+                    btnMap3D.text = "Normal"
                     btnMap3D.setBackgroundResource(R.drawable.bg_chip_emerald)
                     btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
                     showScenarioToast(ToastTone.MINT, "1:1 Crazy Alpaca View", "Exact clean game layout — zero smearing, huge crisp tiles")
                 }
                 BoardViewMode.DEPTH_3D -> {
-                    btnMap3D.text = "Depth"
+                    btnMap3D.text = "3D"
                     btnMap3D.setBackgroundResource(R.drawable.bg_chip_indigo)
                     btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_indigo))
                     showScenarioToast(ToastTone.CYAN, "Smart 3D Depth View", "Clamped 3D tower perspective — never overlaps")
                 }
                 BoardViewMode.LAYER_PEEL -> {
-                    btnMap3D.text = "Peel ✓"
+                    btnMap3D.text = "Layers"
                     btnMap3D.setBackgroundResource(R.drawable.bg_chip_amber)
                     btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
                     showScenarioToast(ToastTone.AMBER, "Layer Peel View Active", "Slide the green bar at bottom to peel away top layers!")
@@ -680,7 +685,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        tvStoryTitle.text = "${report.emojiTitle}  (Floor ${report.layer})"
+        tvStoryTitle.text = "${report.emojiTitle}  •  Layer ${report.layer + 1}"
         tvStoryBadge.text = report.statusBadge
         if (report.isOpen) {
             tvStoryBadge.setBackgroundResource(R.drawable.bg_chip_emerald)
@@ -694,7 +699,7 @@ class MainActivity : AppCompatActivity() {
         tvStorySentence1.text = report.sentence1
         tvStorySentence2.text = report.sentence2
         btnStorySpotlightAll.text = "✦ All ${report.tileName}s (${report.remainingOfType} left)"
-        btnStoryPeelFloor.text = "◎ Peel to Floor ${report.layer}"
+        btnStoryPeelFloor.text = "◎ Peel to Layer ${report.layer + 1}"
 
         llStoryChips.removeAllViews()
         val dp = resources.displayMetrics.density
@@ -716,19 +721,55 @@ class MainActivity : AppCompatActivity() {
                     it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     storyBackStack.add(report.blockIdx)
                     if (storyBackStack.size > 12) storyBackStack.removeAt(0)
-                    liveBoard3D.inspectBlockByIndex(ref.blockIdx, autoPeelIfHidden = true)
+                    liveBoard3D.inspectBlockByIndex(ref.blockIdx, autoPeelIfHidden = true, glideCamera = true)
                 }
             }
             llStoryChips.addView(tv)
         }
 
-        for (r in report.blockingTiles.take(3)) addChainChip("▲ Top:", r, R.drawable.bg_chip_crimson, R.color.accent_rose)
-        for (r in report.layer1Tiles.take(4)) addChainChip("1st:", r, R.drawable.bg_chip_indigo, R.color.accent_indigo)
-        for (r in report.layer2Tiles.take(3)) addChainChip("2nd:", r, R.drawable.bg_chip_amber, R.color.accent_amber)
-        for (r in report.layer3Tiles.take(2)) addChainChip("3rd:", r, R.drawable.bg_subcard, R.color.text_secondary)
+        for (r in report.blockingTiles.take(3)) addChainChip("🔒 On Top:", r, R.drawable.bg_chip_crimson, R.color.accent_rose)
+        for (r in report.layer1Tiles.take(4)) addChainChip("1st Behind:", r, R.drawable.bg_chip_emerald, R.color.accent_cyan)
+        for (r in report.layer2Tiles.take(3)) addChainChip("2nd Behind:", r, R.drawable.bg_chip_amber, R.color.accent_amber)
+        for (r in report.layer3Tiles.take(2)) addChainChip("3rd Behind:", r, R.drawable.bg_subcard, R.color.text_secondary)
 
-        svStoryChips.visibility = if (llStoryChips.childCount > 0) View.VISIBLE else View.GONE
+        llStoryBehindBlock.visibility = if (llStoryChips.childCount > 0) View.VISIBLE else View.GONE
         svStoryChips.scrollTo(0, 0)
+
+        // Populate Interactive Nearest Matching Same-Type Tiles (Tap to smoothly glide right there!)
+        llStoryNearest.removeAllViews()
+        tvStoryNearestHeader.text = "📍 NEAREST ${report.tileName.uppercase()}S ON BOARD (TAP TO GO)"
+        for ((mIdx, mRef) in report.nearestSameType.withIndex()) {
+            val tagTxt = if (mRef.isOpen) {
+                "📍 #${mIdx + 1} Ready ✓"
+            } else {
+                "📍 #${mIdx + 1} Under ${mRef.blockerCount} 🔒"
+            }
+            val bgRes = if (mRef.isOpen) R.drawable.bg_chip_indigo else R.drawable.bg_chip_amber
+            val colRes = if (mRef.isOpen) R.color.accent_indigo else R.color.accent_amber
+            val tv = TextView(this).apply {
+                text = "$tagTxt (${BoardTileRenderer.TYPE_EMOJIS_TEXT[BoardTileRenderer.typeSlot(mRef.tileType)]})"
+                textSize = 10f
+                setTextColor(ContextCompat.getColor(this@MainActivity, colRes))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setBackgroundResource(bgRes)
+                setPadding((9 * dp).toInt(), (4.5f * dp).toInt(), (9 * dp).toInt(), (4.5f * dp).toInt())
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * dp).toInt() }
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    storyBackStack.add(report.blockIdx)
+                    if (storyBackStack.size > 12) storyBackStack.removeAt(0)
+                    liveBoard3D.inspectBlockByIndex(mRef.blockIdx, autoPeelIfHidden = true, glideCamera = true)
+                }
+            }
+            llStoryNearest.addView(tv)
+        }
+        llStoryNearestBlock.visibility = if (llStoryNearest.childCount > 0) View.VISIBLE else View.GONE
+        svStoryNearest.scrollTo(0, 0)
 
         if (tileStoryCard.visibility != View.VISIBLE) {
             tileStoryCard.visibility = View.VISIBLE

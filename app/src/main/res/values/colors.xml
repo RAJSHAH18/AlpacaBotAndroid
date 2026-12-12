@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_primary">#05070A</color>
-    <color name="bg_surface">#0D1117</color>
-    <color name="bg_surface_elevated">#151C26</color>
-    <color name="stroke_subtle">#232D3B</color>
-    <color name="accent_indigo">#00D4FF</color>
-    <color name="accent_indigo_dark">#0099CC</color>
-    <color name="accent_cyan">#00F5A0</color>
-    <color name="accent_emerald">#00E699</color>
-    <color name="accent_rose">#FF3366</color>
-    <color name="accent_amber">#FFB800</color>
-    <color name="text_primary">#F4F7FB</color>
-    <color name="text_secondary">#9BA8BA</color>
-    <color name="text_muted">#637286</color>
-    <color name="feed_bg">#080B10</color>
+    <color name="bg_primary">#F4F6FA</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_surface_elevated">#EEF2F7</color>
+    <color name="stroke_subtle">#DCE3EE</color>
+    <color name="accent_indigo">#0284C7</color>
+    <color name="accent_indigo_dark">#0369A1</color>
+    <color name="accent_cyan">#059669</color>
+    <color name="accent_emerald">#10B981</color>
+    <color name="accent_rose">#E11D48</color>
+    <color name="accent_amber">#D97706</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_muted">#64748B</color>
+    <color name="feed_bg">#F8FAFC</color>
 </resources>

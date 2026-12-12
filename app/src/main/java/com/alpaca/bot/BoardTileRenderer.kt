@@ -8,10 +8,12 @@ import android.graphics.RectF
 import android.graphics.Typeface
 
 /**
- * Dedicated 1:1 Crazy Alpaca Tile & Icon Rendering Engine (v5.7 Crystal — Zero-GC in onDraw).
- * Key precision guarantee: Both the top face AND the 3D bamboo/sapphire bottom lip fit strictly
- * inside the exact [80 x 90] cell footprint so adjacent tiles NEVER bleed over one another on
- * any pattern! Supports full Dim-the-Rest Spotlight when a user taps a tile to learn its story.
+ * Pure Light Crystal Crazy Alpaca Tile Renderer (v5.8 — Zero-GC in onDraw).
+ *  - Open tiles: pure crisp white porcelain face + bamboo green 3D lip + soft drop shadow.
+ *  - Covered tiles: clear cool-grey veiled face so top vs. hidden is obvious in 0.1 seconds.
+ *  - Local X-Ray Glass Lid: tapped tile turns frosted translucent glass so you see directly
+ *    through it to the tile hiding behind it!
+ *  - Nearest Match Badge (★): crisp Ocean Blue highlight on nearest matching same-type tiles.
  */
 class BoardTileRenderer(private val density: Float, private val scaledDensity: Float) {
 
@@ -39,43 +41,13 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
 
     companion object {
         val TYPE_NAMES = arrayOf(
-            "Unknown",  // 0
-            "Diamond",  // 1
-            "Cotton",   // 2
-            "Milk",     // 3
-            "Gloves",   // 4
-            "Corn",     // 5
-            "Cheese",   // 6
-            "Leaf",     // 7
-            "Socks",    // 8
-            "Carrot",   // 9
-            "Peas",     // 10
-            "Yarn",     // 11
-            "Cap",      // 12
-            "Fork",     // 13
-            "Cake",     // 14
-            "Meat",     // 15
-            "Barbeque"  // 16
+            "Unknown", "Diamond", "Cotton", "Milk", "Gloves", "Corn", "Cheese", "Leaf",
+            "Socks", "Carrot", "Peas", "Yarn", "Cap", "Fork", "Cake", "Meat", "Barbeque"
         )
 
         val TYPE_GLYPHS = arrayOf(
-            "?",  // 0
-            "",   // 1 Diamond (vector)
-            "",   // 2 Cotton (vector)
-            "🥛", // 3 Milk
-            "🧤", // 4 Gloves
-            "🌽", // 5 Corn
-            "🧀", // 6 Cheese
-            "",   // 7 Leaf (vector)
-            "🧦", // 8 Socks
-            "🥕", // 9 Carrot
-            "",   // 10 Peas (vector)
-            "🧶", // 11 Yarn
-            "🧢", // 12 Cap
-            "🍴", // 13 Fork
-            "🍰", // 14 Cake
-            "🥩", // 15 Meat
-            "🍢"  // 16 Barbeque
+            "?", "", "", "🥛", "🧤", "🌽", "🧀", "",
+            "🧦", "🥕", "", "🧶", "🧢", "🍴", "🍰", "🥩", "🍢"
         )
 
         val TYPE_EMOJIS_TEXT = arrayOf(
@@ -85,62 +57,22 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
 
         val ACCENT_RIMS = intArrayOf(
             Color.parseColor("#64748B"),
-            Color.parseColor("#00E5FF"),
-            Color.parseColor("#E2E8F0"),
-            Color.parseColor("#38BDF8"),
-            Color.parseColor("#F472B6"),
-            Color.parseColor("#FACC15"),
-            Color.parseColor("#FBBF24"),
-            Color.parseColor("#34D399"),
-            Color.parseColor("#FB7185"),
-            Color.parseColor("#FB923C"),
-            Color.parseColor("#4ADE80"),
-            Color.parseColor("#F472B6"),
-            Color.parseColor("#60A5FA"),
-            Color.parseColor("#CBD5E1"),
-            Color.parseColor("#F9A8D4"),
-            Color.parseColor("#F87171"),
-            Color.parseColor("#FCA5A5")
-        )
-
-        private val NEON_FACE = intArrayOf(
-            Color.parseColor("#1D2A3A"),
-            Color.parseColor("#0A3859"),
-            Color.parseColor("#2A3448"),
-            Color.parseColor("#18354D"),
-            Color.parseColor("#3D253D"),
-            Color.parseColor("#403412"),
-            Color.parseColor("#463110"),
-            Color.parseColor("#113D2A"),
-            Color.parseColor("#481924"),
-            Color.parseColor("#482411"),
-            Color.parseColor("#164024"),
-            Color.parseColor("#451A34"),
-            Color.parseColor("#152F52"),
-            Color.parseColor("#2B3140"),
-            Color.parseColor("#481D36"),
-            Color.parseColor("#451B1E"),
-            Color.parseColor("#451E17")
-        )
-
-        private val NEON_SIDE = intArrayOf(
-            Color.parseColor("#0D1520"),
-            Color.parseColor("#041C2E"),
-            Color.parseColor("#161D2A"),
-            Color.parseColor("#0B1C2B"),
-            Color.parseColor("#211220"),
-            Color.parseColor("#241C07"),
-            Color.parseColor("#261A06"),
-            Color.parseColor("#072116"),
-            Color.parseColor("#280B12"),
-            Color.parseColor("#281206"),
-            Color.parseColor("#092412"),
-            Color.parseColor("#260C1C"),
-            Color.parseColor("#0A182D"),
-            Color.parseColor("#151922"),
-            Color.parseColor("#290D1D"),
-            Color.parseColor("#260C0E"),
-            Color.parseColor("#270F0A")
+            Color.parseColor("#0284C7"),
+            Color.parseColor("#94A3B8"),
+            Color.parseColor("#0EA5E9"),
+            Color.parseColor("#EC4899"),
+            Color.parseColor("#CA8A04"),
+            Color.parseColor("#D97706"),
+            Color.parseColor("#16A34A"),
+            Color.parseColor("#E11D48"),
+            Color.parseColor("#EA580C"),
+            Color.parseColor("#16A34A"),
+            Color.parseColor("#DB2777"),
+            Color.parseColor("#2563EB"),
+            Color.parseColor("#64748B"),
+            Color.parseColor("#EC4899"),
+            Color.parseColor("#DC2626"),
+            Color.parseColor("#EA580C")
         )
 
         fun typeSlot(t: Int): Int = if (t in 1..16) t else (1 + ((t - 1).coerceAtLeast(0) % 16))
@@ -191,7 +123,7 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
                 fillPaint.color = Color.parseColor("#16A34A")
                 fillPaint.alpha = alpha
                 canvas.drawPath(vectorPath, fillPaint)
-                fillPaint.color = Color.parseColor("#E2E8F0")
+                fillPaint.color = Color.parseColor("#CBD5E1")
                 fillPaint.alpha = alpha
                 canvas.drawCircle(cx, cy + r * 0.2f, r * 1.38f, fillPaint)
                 fillPaint.color = Color.WHITE
@@ -201,8 +133,8 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
                 canvas.drawCircle(cx - r * 0.42f, cy - r * 0.62f, r * 0.95f, fillPaint)
                 canvas.drawCircle(cx + r * 0.42f, cy - r * 0.62f, r * 0.95f, fillPaint)
                 canvas.drawCircle(cx, cy - r * 0.15f, r * 0.98f, fillPaint)
-                strokePaint.color = Color.parseColor("#94A3B8")
-                strokePaint.alpha = (alpha * 0.8f).toInt()
+                strokePaint.color = Color.parseColor("#64748B")
+                strokePaint.alpha = (alpha * 0.78f).toInt()
                 strokePaint.strokeWidth = dp(0.85f)
                 canvas.drawCircle(cx - r * 0.85f, cy + r * 0.12f, r * 0.95f, strokePaint)
                 canvas.drawCircle(cx + r * 0.85f, cy + r * 0.12f, r * 0.95f, strokePaint)
@@ -270,7 +202,7 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
         xRayOn: Boolean,
         drawShadow: Boolean,
         isInspected: Boolean,
-        stackDepth: Int,          // -1=TOP, 0=none, 1=1st, 2=2nd, 3=3rd, 4=4th
+        stackDepth: Int,          // -1=Blocking on top, 0=none, 1=1st under, 2=2nd under, 3=3rd under
         isTypeSpotlight: Boolean,
         dimBySpotlight: Boolean,
         depthWall: Float,
@@ -279,215 +211,220 @@ class BoardTileRenderer(private val density: Float, private val scaledDensity: F
         pulseFrac: Float,
         unlockGlowFrac: Float = 0f,
         stackCountPip: Int = 1,
-        ownerPill: String = ""
+        ownerPill: String = "",
+        isNearestMatch: Boolean = false,
+        isXRayGlassLid: Boolean = false
     ) {
         val isDiamond = (tSlot == 1)
-        val isHighlighted = isInspected || stackDepth != 0 || isTypeSpotlight || unlockGlowFrac > 0.05f
+        val isHighlighted = isInspected || stackDepth != 0 || isTypeSpotlight || isNearestMatch || unlockGlowFrac > 0.05f
 
-        // EXACT ZERO-OVERLAP BOUNDING BOX:
-        // Total card (top face + bottom 3D bamboo lip) stays strictly inside [cy - halfH, cy + halfH]!
         val lipH = depthWall.coerceIn(dp(1.6f), halfH * 0.24f)
         val faceTop = cy - halfH
         val faceBot = cy + halfH - lipH
         val faceCenterY = (faceTop + faceBot) * 0.5f
         val faceH = (faceBot - faceTop).coerceAtLeast(dp(6f))
 
-        // 1. Crisp Contact Drop Shadow (strictly subtle so neighboring tiles stay razor-clean)
+        // SPECIAL LOCAL X-RAY GLASS LID MODE:
+        // When user taps a tile that has another tile hiding right behind it, this tile renders
+        // as crisp translucent glass lifted slightly so you literally SEE THROUGH IT!
+        if (isXRayGlassLid) {
+            rectMain.set(cx - halfW, faceTop, cx + halfW, faceBot)
+            fillPaint.color = Color.parseColor("#8CFFFFFF")
+            canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
+            strokePaint.color = Color.parseColor("#059669")
+            strokePaint.strokeWidth = dp(2.3f + pulseFrac * 0.7f)
+            strokePaint.alpha = 255
+            canvas.drawRoundRect(rectMain, corner, corner, strokePaint)
+            drawSymbol(canvas, tSlot, cx, faceCenterY, faceH * 0.92f, 150)
+
+            val bw = dp(24f); val bh = dp(10.5f)
+            rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
+            fillPaint.color = Color.parseColor("#059669")
+            fillPaint.alpha = 248
+            canvas.drawRoundRect(rectMiniPill, dp(3.5f), dp(3.5f), fillPaint)
+            badgePaint.textSize = sp(6.4f)
+            badgePaint.color = Color.WHITE
+            canvas.drawText("PEEK", rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.0f), badgePaint)
+            return
+        }
+
+        // 1. Soft Realistic Light-Mode Contact Shadow (makes top tiles float cleanly above buried ones!)
         if (drawShadow && !dimBySpotlight) {
             rectShadow.set(
                 cx - halfW + dp(0.6f),
-                faceTop + dp(1.2f),
-                cx + halfW + dp(1.3f),
-                cy + halfH + dp(1.4f)
+                faceTop + dp(1.4f),
+                cx + halfW + dp(1.5f),
+                cy + halfH + dp(1.8f)
             )
-            fillPaint.color = if (uncovered || isHighlighted) Color.parseColor("#5C000000") else Color.parseColor("#2A000000")
+            fillPaint.color = if (uncovered || isHighlighted) Color.parseColor("#320F172A") else Color.parseColor("#180F172A")
             canvas.drawRoundRect(rectShadow, corner, corner, fillPaint)
         }
 
-        // 2. 3D Extruded Bottom Lip (contained strictly inside cell bottom!)
+        // 2. Crisp 3D Bottom Lip (Bamboo Emerald or Sapphire Diamond)
         rectSide.set(cx - halfW, faceTop + lipH, cx + halfW, cy + halfH)
-        fillPaint.color = if (classicIvory) {
-            if (isDiamond) Color.parseColor("#0B4B8C") else Color.parseColor("#3E925B")
-        } else {
-            NEON_SIDE[tSlot]
+        fillPaint.color = when {
+            isDiamond -> Color.parseColor("#0369A1")
+            uncovered || isHighlighted -> Color.parseColor("#2F8F5B")
+            else -> Color.parseColor("#94A3B8")
         }
         fillPaint.alpha = when {
             isHighlighted -> 255
-            dimBySpotlight -> 52
+            dimBySpotlight -> 60
             uncovered -> 255
             xRayOn -> 170
-            else -> 230
+            else -> 235
         }
         canvas.drawRoundRect(rectSide, corner, corner, fillPaint)
 
-        // Subtle dark base outline separating stacked rows cleanly
         if (!dimBySpotlight) {
-            strokePaint.color = if (classicIvory) {
-                if (isDiamond) Color.parseColor("#062A52") else Color.parseColor("#1E4E30")
-            } else {
-                Color.parseColor("#75000000")
+            strokePaint.color = when {
+                isDiamond -> Color.parseColor("#075985")
+                uncovered || isHighlighted -> Color.parseColor("#1F6B41")
+                else -> Color.parseColor("#64748B")
             }
             strokePaint.alpha = fillPaint.alpha
             strokePaint.strokeWidth = dp(0.75f)
             canvas.drawRoundRect(rectSide, corner, corner, strokePaint)
         }
 
-        // 3. Main Porcelain Ivory / Sapphire-Diamond Card Face
+        // 3. Main Card Face (Pure Crisp White when open; Clear Cool-Grey when covered!)
         rectMain.set(cx - halfW, faceTop, cx + halfW, faceBot)
-        fillPaint.color = if (classicIvory) {
-            if (isDiamond) Color.parseColor("#134A8A") else Color.parseColor("#FDFEF9")
-        } else {
-            NEON_FACE[tSlot]
+        fillPaint.color = when {
+            isDiamond && (uncovered || isHighlighted || xRayOn) -> Color.parseColor("#0C4A6E")
+            isDiamond -> Color.parseColor("#475569")
+            uncovered || isHighlighted -> Color.parseColor("#FFFFFF")
+            xRayOn -> Color.parseColor("#F1F5F9")
+            else -> Color.parseColor("#D6DEE8")
         }
         fillPaint.alpha = when {
             isHighlighted -> 255
-            dimBySpotlight -> 58
+            dimBySpotlight -> 72
             uncovered -> 255
-            xRayOn -> 195
-            else -> 242
+            xRayOn -> 205
+            else -> 248
         }
         canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
 
-        // 3b. Top Porcelain Specular Sheen
+        // 3b. Subtle Porcelain Top Highlight on Open Tiles
         if (uncovered && !dimBySpotlight && faceH >= dp(14f)) {
-            rectGloss.set(
-                cx - halfW + dp(1.6f),
-                faceTop + dp(1.1f),
-                cx + halfW - dp(1.6f),
-                faceTop + faceH * 0.42f
-            )
-            fillPaint.color = when {
-                isDiamond -> Color.parseColor("#34BAE6FD")
-                classicIvory -> Color.parseColor("#88FFFFFF")
-                else -> Color.parseColor("#1EFFFFFF")
-            }
+            rectGloss.set(cx - halfW + dp(1.6f), faceTop + dp(1.0f), cx + halfW - dp(1.6f), faceTop + faceH * 0.36f)
+            fillPaint.color = if (isDiamond) Color.parseColor("#2EBAE6FD") else Color.parseColor("#66FFFFFF")
             canvas.drawRoundRect(rectGloss, corner * 0.7f, corner * 0.7f, fillPaint)
         }
 
-        // 4. Crisp Rim Border (Glowing Emerald / Crimson / Cyan / Amber when highlighted!)
+        // 4. High-Contrast Border (Emerald=Selected, Red=Blocking, Blue=Nearest Match, Cyan/Amber=Hidden Underneath)
         strokePaint.strokeWidth = when {
-            isInspected -> dp(2.3f + pulseFrac * 0.85f)
+            isInspected -> dp(2.4f + pulseFrac * 0.8f)
+            isNearestMatch -> dp(2.2f + pulseFrac * 0.6f)
             unlockGlowFrac > 0.05f -> dp(2.2f)
             isTypeSpotlight -> dp(2.1f)
-            stackDepth != 0 -> dp(1.95f + pulseFrac * 0.4f)
-            isDiamond -> dp(1.35f)
+            stackDepth != 0 -> dp(2.0f + pulseFrac * 0.4f)
+            isDiamond -> dp(1.25f)
             else -> dp(1.0f)
         }
         strokePaint.color = when {
-            isInspected -> Color.parseColor("#00F5A0")
-            unlockGlowFrac > 0.05f -> Color.parseColor("#00F5A0")
-            isTypeSpotlight -> if (uncovered) Color.parseColor("#00F5A0") else Color.parseColor("#FFB800")
-            stackDepth == -1 -> Color.parseColor("#FF3366")
-            stackDepth == 1 -> Color.parseColor("#00D4FF")
-            stackDepth == 2 -> Color.parseColor("#FFB800")
-            stackDepth == 3 -> Color.parseColor("#A78BFA")
-            stackDepth == 4 -> Color.parseColor("#FB7185")
+            isInspected -> Color.parseColor("#059669")
+            isNearestMatch -> Color.parseColor("#0284C7")
+            unlockGlowFrac > 0.05f -> Color.parseColor("#10B981")
+            isTypeSpotlight -> if (uncovered) Color.parseColor("#059669") else Color.parseColor("#D97706")
+            stackDepth == -1 -> Color.parseColor("#E11D48")
+            stackDepth == 1 -> Color.parseColor("#0284C7")
+            stackDepth == 2 -> Color.parseColor("#D97706")
+            stackDepth == 3 -> Color.parseColor("#7C3AED")
             isDiamond -> Color.parseColor("#38BDF8")
-            classicIvory -> Color.parseColor("#7BC995")
-            else -> ACCENT_RIMS[tSlot]
+            uncovered -> Color.parseColor("#67C590")
+            else -> Color.parseColor("#94A3B8")
         }
         strokePaint.alpha = when {
-            unlockGlowFrac > 0.05f -> (130 + (unlockGlowFrac * 125f).toInt()).coerceIn(130, 255)
+            unlockGlowFrac > 0.05f -> (135 + (unlockGlowFrac * 120f).toInt()).coerceIn(135, 255)
             isHighlighted -> 255
-            dimBySpotlight -> 45
+            dimBySpotlight -> 55
             uncovered -> 250
-            xRayOn -> 155
-            else -> 115
+            xRayOn -> 180
+            else -> 175
         }
         canvas.drawRoundRect(rectMain, corner, corner, strokePaint)
 
-        // 5. Larger Crystal-Clear Centered Tile Symbol
+        // 5. Large Crisp Centered Icon
         val gAlpha = when {
             isHighlighted -> 255
-            dimBySpotlight -> 48
+            dimBySpotlight -> 58
             uncovered -> 255
             xRayOn -> 215
-            else -> 145
+            else -> 115
         }
         drawSymbol(canvas, tSlot, cx, faceCenterY, faceH, gAlpha)
 
-        // 6. Exact WePlay Crazy Alpaca `MaskNode` Shade on Covered Tiles
-        if (!uncovered && !xRayOn && !isHighlighted) {
-            fillPaint.color = if (classicIvory) Color.parseColor("#8807111D") else Color.parseColor("#7E04070B")
-            canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
-        }
-
-        // 6b. Newly-Unlocked Reveal Halo Flash
+        // 6. Unlock Pop Halo Flash
         if (unlockGlowFrac > 0.05f) {
-            fillPaint.color = Color.parseColor("#00F5A0")
-            fillPaint.alpha = (unlockGlowFrac * 72f).toInt().coerceIn(0, 82)
+            fillPaint.color = Color.parseColor("#10B981")
+            fillPaint.alpha = (unlockGlowFrac * 54f).toInt().coerceIn(0, 64)
             canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
         }
 
-        // 7. Ultra-Clean Badges (Zero Visual Clutter!)
+        // 7. Ultra-Clean Layman Badges
         if (ownerPill.isNotEmpty()) {
             val pillCol = when (ownerPill) {
-                "S1" -> Color.parseColor("#00D4FF")
-                "S2" -> Color.parseColor("#A78BFA")
-                else -> Color.parseColor("#00F5A0")
+                "S1" -> Color.parseColor("#0284C7")
+                "S2" -> Color.parseColor("#7C3AED")
+                else -> Color.parseColor("#059669")
             }
-            val bw = dp(18f)
-            val bh = dp(9.5f)
+            val bw = dp(18f); val bh = dp(9.5f)
             rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
-            fillPaint.color = pillCol
-            fillPaint.alpha = 248
+            fillPaint.color = pillCol; fillPaint.alpha = 248
             canvas.drawRoundRect(rectMiniPill, dp(3f), dp(3f), fillPaint)
-            badgePaint.textSize = sp(6.4f)
-            badgePaint.color = Color.parseColor("#04100C")
+            badgePaint.textSize = sp(6.4f); badgePaint.color = Color.WHITE
             canvas.drawText(ownerPill, rectMiniPill.centerX(), rectMiniPill.bottom - dp(1.8f), badgePaint)
         } else if (isInspected && halfW >= dp(8f)) {
-            val bw = dp(18f)
-            val bh = dp(10f)
+            val bw = dp(20f); val bh = dp(10.2f)
             rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
-            fillPaint.color = Color.parseColor("#00F5A0")
-            fillPaint.alpha = 250
+            fillPaint.color = Color.parseColor("#059669"); fillPaint.alpha = 250
             canvas.drawRoundRect(rectMiniPill, dp(3.2f), dp(3.2f), fillPaint)
-            badgePaint.textSize = sp(6.5f)
-            badgePaint.color = Color.parseColor("#04100C")
-            canvas.drawText("SEL", rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.0f), badgePaint)
+            badgePaint.textSize = sp(6.4f); badgePaint.color = Color.WHITE
+            canvas.drawText("YOU", rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.0f), badgePaint)
+        } else if (isNearestMatch && halfW >= dp(8f)) {
+            val bw = dp(15f); val bh = dp(10.5f)
+            rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
+            fillPaint.color = Color.parseColor("#0284C7"); fillPaint.alpha = 250
+            canvas.drawRoundRect(rectMiniPill, dp(3.2f), dp(3.2f), fillPaint)
+            badgePaint.textSize = sp(7.0f); badgePaint.color = Color.WHITE
+            canvas.drawText("★", rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.0f), badgePaint)
         } else if (stackDepth != 0 && halfW >= dp(8f)) {
             val (tagStr, tagCol) = when (stackDepth) {
-                -1 -> "TOP" to Color.parseColor("#FF3366")
-                1 -> "1st" to Color.parseColor("#00D4FF")
-                2 -> "2nd" to Color.parseColor("#FFB800")
-                3 -> "3rd" to Color.parseColor("#A78BFA")
-                else -> "4th" to Color.parseColor("#FB7185")
+                -1 -> "TOP" to Color.parseColor("#E11D48")
+                1 -> "1st" to Color.parseColor("#0284C7")
+                2 -> "2nd" to Color.parseColor("#D97706")
+                else -> "3rd" to Color.parseColor("#7C3AED")
             }
-            val bw = dp(16.5f)
-            val bh = dp(10.2f)
+            val bw = dp(17.5f); val bh = dp(10.2f)
             rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
-            fillPaint.color = tagCol
-            fillPaint.alpha = 250
+            fillPaint.color = tagCol; fillPaint.alpha = 250
             canvas.drawRoundRect(rectMiniPill, dp(3.2f), dp(3.2f), fillPaint)
-            badgePaint.textSize = sp(6.7f)
-            badgePaint.color = Color.parseColor("#04100C")
+            badgePaint.textSize = sp(6.6f); badgePaint.color = Color.WHITE
             canvas.drawText(tagStr, rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.0f), badgePaint)
         } else if (isTypeSpotlight && halfW >= dp(8f)) {
-            val bw = dp(13.5f)
-            val bh = dp(10f)
+            val bw = dp(14f); val bh = dp(10.2f)
             rectMiniPill.set(cx + halfW - bw - dp(1f), faceTop + dp(1f), cx + halfW - dp(1f), faceTop + dp(1f) + bh)
-            fillPaint.color = if (uncovered) Color.parseColor("#00F5A0") else Color.parseColor("#FFB800")
+            fillPaint.color = if (uncovered) Color.parseColor("#059669") else Color.parseColor("#D97706")
             fillPaint.alpha = 250
             canvas.drawRoundRect(rectMiniPill, dp(3f), dp(3f), fillPaint)
-            badgePaint.textSize = sp(6.8f)
-            badgePaint.color = Color.parseColor("#04100C")
+            badgePaint.textSize = sp(6.8f); badgePaint.color = Color.WHITE
             canvas.drawText(if (uncovered) "✓" else "🔒", rectMiniPill.centerX(), rectMiniPill.bottom - dp(1.8f), badgePaint)
         } else if (!dimBySpotlight) {
             if (showIdBadge && uncovered && halfW >= dp(12f)) {
                 badgePaint.textSize = sp(6.3f)
-                badgePaint.color = if (isDiamond || !classicIvory) Color.parseColor("#B5FFFFFF") else Color.parseColor("#881A3B2D")
+                badgePaint.color = if (isDiamond) Color.parseColor("#BAE6FD") else Color.parseColor("#64748B")
                 canvas.drawText("$tSlot", cx - halfW + dp(5.0f), faceTop + dp(7.6f), badgePaint)
             }
             if (uncovered && stackCountPip > 1 && halfW >= dp(12f)) {
                 val txt = "×$stackCountPip"
-                val pw = dp(14.5f)
-                val ph = dp(9.0f)
+                val pw = dp(15f); val ph = dp(9.2f)
                 rectMiniPill.set(cx + halfW - pw - dp(1.1f), faceBot - ph - dp(1.1f), cx + halfW - dp(1.1f), faceBot - dp(1.1f))
-                fillPaint.color = if (stackCountPip >= 5) Color.parseColor("#E00F172A") else Color.parseColor("#CC1E293B")
+                fillPaint.color = if (stackCountPip >= 5) Color.parseColor("#FEF3C7") else Color.parseColor("#E0F2FE")
                 canvas.drawRoundRect(rectMiniPill, dp(3f), dp(3f), fillPaint)
-                badgePaint.textSize = sp(6.1f)
-                badgePaint.color = if (stackCountPip >= 5) Color.parseColor("#FFB800") else Color.parseColor("#38BDF8")
-                canvas.drawText(txt, rectMiniPill.centerX(), rectMiniPill.bottom - dp(1.5f), badgePaint)
+                badgePaint.textSize = sp(6.2f)
+                badgePaint.color = if (stackCountPip >= 5) Color.parseColor("#B45309") else Color.parseColor("#0369A1")
+                canvas.drawText(txt, rectMiniPill.centerX(), rectMiniPill.bottom - dp(1.6f), badgePaint)
             }
         }
     }

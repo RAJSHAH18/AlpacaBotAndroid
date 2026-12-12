@@ -1,14 +1,15 @@
 package com.alpaca.bot
 
 import kotlin.math.abs
+import kotlin.math.hypot
 
 data class BoardLiveInsight(
     val openCount: Int = 0,
     val hiddenCount: Int = 0,
     val activeLayers: Int = 0,
     val readyMatchTypes: List<Int> = emptyList(),
-    val traySafetyLevel: Int = 0,     // 0=Safe (Mint), 1=Tight (Amber), 2=Careful (Crimson)
-    val headline: String = "Tap ▶ Demo or start a match to inspect live boards"
+    val traySafetyLevel: Int = 0,     // 0=Safe (Emerald), 1=Tight (Amber), 2=Careful (Crimson)
+    val headline: String = "Tap ▶ Demo or start a match — then tap any tile to see behind it"
 )
 
 data class StoryTileRef(
@@ -17,6 +18,15 @@ data class StoryTileRef(
     val layer: Int,
     val relation: String,    // "TOP", "1ST", "2ND", "3RD"
     val unlocksDirectly: Boolean
+)
+
+data class NearestMatchRef(
+    val blockIdx: Int,
+    val tileType: Int,
+    val layer: Int,
+    val isOpen: Boolean,
+    val blockerCount: Int,
+    val distUnits: Float
 )
 
 data class TileStoryReport(
@@ -32,18 +42,21 @@ data class TileStoryReport(
     val inTrayOfType: Int,
     val totalLayersBehind: Int,
     val totalTilesHiddenBehind: Int,
-    val sentence1: String,       // Plain-English Sentence 1: What it is & current status
-    val sentence2: String,       // Plain-English Sentence 2: What happens next & why it matters
+    val sentence1: String,
+    val sentence2: String,
     val blockingTiles: List<StoryTileRef>,
     val layer1Tiles: List<StoryTileRef>,
     val layer2Tiles: List<StoryTileRef>,
-    val layer3Tiles: List<StoryTileRef>
+    val layer3Tiles: List<StoryTileRef>,
+    val nearestSameType: List<NearestMatchRef>
 )
 
 /**
- * Dedicated Layman-Friendly Board Intelligence & Interactive Tile Story Engine.
- * Turns raw tile topology into crystal-clear 2-sentence everyday explanations and
- * clickable tile chains anyone can understand instantly.
+ * Dedicated Layman-Friendly Board Intelligence Engine (v5.8).
+ * For any tapped tile, computes:
+ *  1) Local X-Ray stack underneath (1st / 2nd / 3rd hidden tiles + blockers on top)
+ *  2) Nearest Matching Same-Type tiles on the board (Open first, then closest Locked)
+ *  3) Ultra-simple 2-sentence everyday explanation anyone can understand in 2 seconds!
  */
 object BoardInsightEngine {
 
@@ -70,9 +83,7 @@ object BoardInsightEngine {
         val ready = ArrayList<Int>(4)
         for (t in 1..16) {
             val openT = if (t < snap.openByType.size) snap.openByType[t] else 0
-            if (openT > 0 && (openT + trayCnt[t] >= 3)) {
-                ready.add(t)
-            }
+            if (openT > 0 && (openT + trayCnt[t] >= 3)) ready.add(t)
         }
 
         val traySize = snap.trayTypes.size
@@ -81,11 +92,6 @@ object BoardInsightEngine {
             traySize >= 4 -> 1
             else -> 0
         }
-        val safetyWord = when (safetyLvl) {
-            2 -> "Tray Tight ($traySize/7)"
-            1 -> "Tray $traySize/7"
-            else -> "Tray Safe ($traySize/7)"
-        }
 
         val totalRem = openCnt + hiddenCnt
         val headline = when {
@@ -93,10 +99,10 @@ object BoardInsightEngine {
             ready.isNotEmpty() -> {
                 val names = ready.take(2).joinToString(", ") { BoardTileRenderer.typeName(it) }
                 val extra = if (ready.size > 2) " +${ready.size - 2}" else ""
-                "✨ ${ready.size} Match${if (ready.size == 1) "" else "es"} Ready ($names$extra) • $openCnt Open • $safetyWord"
+                "✨ ${ready.size} Set${if (ready.size == 1) "" else "s"} Ready ($names$extra) • $openCnt On Top • $hiddenCnt Hidden"
             }
-            snap.diamondCharge >= 4 -> "💎 Hot Time Almost Full (${snap.diamondCharge}/5) • $openCnt Open • $safetyWord"
-            else -> "Digging Layers • $openCnt Open, $hiddenCnt Hidden • ${maxActLayer + 1} Floors • $safetyWord"
+            snap.diamondCharge >= 4 -> "💎 Hot Time Almost Full (${snap.diamondCharge}/5) • $openCnt On Top"
+            else -> "$openCnt Ready on Top • $hiddenCnt Hidden Underneath • ${maxActLayer + 1} Layers"
         }
 
         return BoardLiveInsight(
@@ -109,9 +115,6 @@ object BoardInsightEngine {
         )
     }
 
-    /**
-     * Generates a rich, plain-English 2-sentence interactive layman report for any tapped tile!
-     */
     fun buildTileStory(snap: LiveBoardSnapshot, rootIdx: Int): TileStoryReport? {
         val n = snap.blocks.size
         if (rootIdx !in 0 until n) return null
@@ -133,7 +136,7 @@ object BoardInsightEngine {
         }
         val isOpen = blockers.isEmpty()
 
-        // Full BFS underneath to build clickable 1st / 2nd / 3rd layer chains + exact hidden count
+        // BFS underneath to build exact Local X-Ray hidden chain
         val visited = BooleanArray(n)
         val qIdx = IntArray(n)
         val qDep = IntArray(n)
@@ -174,45 +177,66 @@ object BoardInsightEngine {
             }
         }
 
+        // Compute Nearest Matching Same-Type Tiles across the live board!
+        val sameMatches = ArrayList<NearestMatchRef>()
+        val rx = b.row * 5.0f
+        val ry = b.col * 4.5f
+        for (j in 0 until n) {
+            if (j == rootIdx) continue
+            if (j in snap.removed.indices && snap.removed[j]) continue
+            val bj = snap.blocks[j]
+            if (BoardTileRenderer.typeSlot(bj.type) != ts) continue
+            val bCov = countLiveCovers(snap, j)
+            val dist = hypot((bj.row * 5.0f - rx).toDouble(), (bj.col * 4.5f - ry).toDouble()).toFloat()
+            sameMatches.add(
+                NearestMatchRef(
+                    blockIdx = j,
+                    tileType = ts,
+                    layer = bj.layer,
+                    isOpen = (bCov == 0),
+                    blockerCount = bCov,
+                    distUnits = dist
+                )
+            )
+        }
+        sameMatches.sortWith(
+            compareByDescending<NearestMatchRef> { it.isOpen }
+                .thenBy { it.blockerCount }
+                .thenBy { it.distUnits }
+        )
+
         val remType = if (ts < snap.remByType.size) snap.remByType[ts] else 0
         val openType = if (ts < snap.openByType.size) snap.openByType[ts] else 0
         val inTrayType = snap.trayTypes.count { BoardTileRenderer.typeSlot(it) == ts }
-        val statusBadge = if (isOpen) "Ready to Pick ✓" else "Blocked by ${blockers.size} 🔒"
+        val statusBadge = if (isOpen) "On Top (Ready ✓)" else "Blocked by ${blockers.size} 🔒"
 
-        // Sentence 1: Crystal-clear everyday explanation of what this tile is right now!
         val sentence1 = if (isOpen) {
             when {
                 inTrayType >= 2 ->
-                    "This $nm is open on top right now — you already have 2 ${nm}s waiting in your Hand Tray, so picking it clears all 3 immediately!"
-                inTrayType == 1 && openType >= 2 ->
-                    "This $nm is open on top — with 1 $nm already in your tray and ${openType - 1} more open on the board, a match of 3 is ready."
-                openType >= 3 ->
-                    "This $nm is completely open on top, and $openType ${nm}s are open right now so you can clear a full set of 3."
-                ts == 1 ->
-                    "This Diamond is open on top ($remType Diamonds left) — matching 3 Diamonds charges your Hot Time bar (${snap.diamondCharge}/5)."
+                    "This $nm is on top right now — you already have 2 in your tray, so picking it clears all 3!"
+                sameMatches.count { it.isOpen } >= 2 ->
+                    "This $nm is on top and ready — blue lines point to the nearest matching ${nm}s you can pick right now."
+                sameMatches.isNotEmpty() -> {
+                    val firstM = sameMatches[0]
+                    val nearDesc = if (firstM.isOpen) "1 more is open nearby" else "the nearest match is under ${firstM.blockerCount} tile${if (firstM.blockerCount == 1) "" else "s"}"
+                    "This $nm is on top ($remType left total) — $nearDesc (shown with the blue dashed line)."
+                }
                 else ->
-                    "This $nm is completely open and ready to pick — there are $remType ${nm}s left on the board ($openType open right now)."
+                    "This $nm is open on top ($remType left on the board)."
             }
         } else {
             val blockerNames = blockers.take(2).joinToString(" & ") { BoardTileRenderer.typeName(it.tileType) }
-            val more = if (blockers.size > 2) " +${blockers.size - 2} more" else ""
-            "This $nm is locked underneath $blockerNames$more (glowing red on the board) — clear ${if (blockers.size == 1) "that tile" else "those tiles"} on top first to unlock it."
+            "This $nm is hidden under $blockerNames (red border) — clear the top tile${if (blockers.size == 1) "" else "s"} first to reach it."
         }
 
-        // Sentence 2: Crystal-clear everyday explanation of what happens underneath / why it matters!
-        val directUnlocks = l1.filter { it.unlocksDirectly }
         val sentence2 = when {
             maxDep == 0 ->
-                "It sits on the bottom floor with nothing hiding underneath it, so picking it clears this spot completely."
-            directUnlocks.isNotEmpty() -> {
-                val uNames = directUnlocks.take(2).joinToString(" & ") { BoardTileRenderer.typeName(it.tileType) }
-                val uMore = if (directUnlocks.size > 2) " +${directUnlocks.size - 2} more" else ""
-                val stackNote = if (maxDep > 1) " inside a $maxDep-layer stack ($totalHidden tiles hidden below)" else ""
-                "Clearing it immediately frees $uNames$uMore right underneath$stackNote — tap any chip below to inspect what's hidden!"
-            }
+                "Nothing is hiding behind this tile — it sits right on the bottom layer."
             else -> {
-                val cNames = l1.take(2).joinToString(" & ") { BoardTileRenderer.typeName(it.tileType) }
-                "It covers $cNames below (part of a $maxDep-layer stack with $totalHidden tiles hidden) — those tiles also have another neighbor resting on them."
+                val u1 = l1.take(2).joinToString(" & ") { BoardTileRenderer.typeName(it.tileType) }
+                val more = if (l1.size > 2) " +${l1.size - 2}" else ""
+                val deepStr = if (maxDep > 1) " ($maxDep layers deep, $totalHidden hidden behind)" else ""
+                "X-Ray peek: $u1$more is hiding right behind it$deepStr — tap any chip below to jump straight there!"
             }
         }
 
@@ -234,7 +258,8 @@ object BoardInsightEngine {
             blockingTiles = blockers,
             layer1Tiles = l1,
             layer2Tiles = l2,
-            layer3Tiles = l3
+            layer3Tiles = l3,
+            nearestSameType = sameMatches.take(4)
         )
     }
 
@@ -255,11 +280,6 @@ object BoardInsightEngine {
         return cnt
     }
 
-    /**
-     * Exact same-spot stack counter + occlusion culling mask for 1:1 Crystal Game View:
-     * marks tiles hidden directly behind a higher tile on the exact same (row, col) spot so
-     * 1:1 view never piles muddy overlapping shadows under tall stacks!
-     */
     fun computeDirectStackInfo(snap: LiveBoardSnapshot, outCounts: IntArray, outExactOccluded: BooleanArray) {
         val n = snap.blocks.size
         val lim = minOf(n, minOf(outCounts.size, outExactOccluded.size))
@@ -276,11 +296,8 @@ object BoardInsightEngine {
                 if (j in snap.removed.indices && snap.removed[j]) continue
                 val bj = snap.blocks[j]
                 if (abs(bj.row - bi.row) <= 2 && abs(bj.col - bi.col) <= 2) {
-                    if (bj.layer < bi.layer) {
-                        beneath++
-                    } else if (bj.layer > bi.layer) {
-                        outExactOccluded[i] = true
-                    }
+                    if (bj.layer < bi.layer) beneath++
+                    else if (bj.layer > bi.layer) outExactOccluded[i] = true
                 }
             }
             outCounts[i] = 1 + beneath

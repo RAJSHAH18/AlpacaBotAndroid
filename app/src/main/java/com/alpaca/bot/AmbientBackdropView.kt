@@ -1,6 +1,5 @@
 package com.alpaca.bot
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,13 +8,10 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.View
-import android.view.animation.LinearInterpolator
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * Ultra-lightweight reactive 3D space backdrop with perspective floor grid and drifting aurora orbs.
- * Zero allocations in onDraw(); automatically pauses animation when backgrounded.
+ * Clean Minimal Light-Mode Soft Wash Backdrop (Zero background CPU/battery drain!).
+ * Paints a calm white-alabaster surface with gentle pastel mint/sky ambient glow.
  */
 class AmbientBackdropView @JvmOverloads constructor(
     context: Context,
@@ -23,84 +19,33 @@ class AmbientBackdropView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    private var primaryAccent: Int = Color.parseColor("#00F5A0")
-    private var secondaryAccent: Int = Color.parseColor("#00D4FF")
-    private var isWindowVis: Boolean = true
-    private var phase: Float = 0f
-    private var anim: ValueAnimator? = null
+    private var primaryTint: Int = Color.parseColor("#1410B981")
+    private var secondaryTint: Int = Color.parseColor("#120EA5E9")
+    private var cachedW: Float = 0f
+    private var cachedP: Int = 0
+    private var cachedS: Int = 0
 
-    private var cachedRadius: Float = 0f
-    private var cachedPrimary: Int = 0
-    private var cachedSecondary: Int = 0
-
-    private val orbPaint1 = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orbPaint2 = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = resources.displayMetrics.density * 0.9f
-    }
+    private val wash1 = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wash2 = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun setThemeMood(stageBadge: String, planStatus: String, isRunning: Boolean) {
         val (p, s) = when {
             stageBadge == "COMPLETE" && planStatus != "PARTIAL" ->
-                Color.parseColor("#00F5A0") to Color.parseColor("#00D4FF")
+                Color.parseColor("#1A10B981") to Color.parseColor("#140EA5E9")
             stageBadge == "FINISHING" || planStatus == "PARTIAL" ->
-                Color.parseColor("#FFB800") to Color.parseColor("#FF7A00")
-            stageBadge == "STAGE 1" || stageBadge == "STAGE 2" ->
-                Color.parseColor("#00D4FF") to Color.parseColor("#00F5A0")
-            isRunning || stageBadge == "WAITING" ->
-                Color.parseColor("#00D4FF") to Color.parseColor("#6366F1")
+                Color.parseColor("#1AF59E0B") to Color.parseColor("#12FB923C")
+            stageBadge == "STAGE 1" || stageBadge == "STAGE 2" || isRunning ->
+                Color.parseColor("#160EA5E9") to Color.parseColor("#1410B981")
             else ->
-                Color.parseColor("#00F5A0") to Color.parseColor("#0088CC")
+                Color.parseColor("#1410B981") to Color.parseColor("#120EA5E9")
         }
-        if (p != primaryAccent || s != secondaryAccent) {
-            primaryAccent = p
-            secondaryAccent = s
-            cachedPrimary = 0
-            cachedSecondary = 0
-            if (isWindowVis && visibility == VISIBLE) invalidate()
+        if (p != primaryTint || s != secondaryTint) {
+            primaryTint = p
+            secondaryTint = s
+            cachedP = 0
+            cachedS = 0
+            invalidate()
         }
-    }
-
-    private fun ensureAnim() {
-        if (!isWindowVis || visibility != VISIBLE) {
-            stopAnim()
-            return
-        }
-        if (anim?.isRunning == true) return
-        anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 14000L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                phase = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    private fun stopAnim() {
-        anim?.cancel()
-        anim = null
-    }
-
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        super.onWindowVisibilityChanged(visibility)
-        isWindowVis = (visibility == VISIBLE)
-        ensureAnim()
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        isWindowVis = (windowVisibility == VISIBLE)
-        ensureAnim()
-    }
-
-    override fun onDetachedFromWindow() {
-        isWindowVis = false
-        stopAnim()
-        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -109,62 +54,23 @@ class AmbientBackdropView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val orbR = w * 0.62f
-        if (orbR != cachedRadius || primaryAccent != cachedPrimary || secondaryAccent != cachedSecondary) {
-            cachedRadius = orbR
-            cachedPrimary = primaryAccent
-            cachedSecondary = secondaryAccent
-            orbPaint1.shader = RadialGradient(
-                0f, 0f, orbR.coerceAtLeast(1f),
-                intArrayOf((primaryAccent and 0x00FFFFFF) or (0x24 shl 24), Color.TRANSPARENT),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
+        val r = w * 0.72f
+        if (w != cachedW || primaryTint != cachedP || secondaryTint != cachedS) {
+            cachedW = w
+            cachedP = primaryTint
+            cachedS = secondaryTint
+            wash1.shader = RadialGradient(
+                w * 0.86f, h * 0.08f, r.coerceAtLeast(1f),
+                intArrayOf(primaryTint, Color.TRANSPARENT),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
             )
-            orbPaint2.shader = RadialGradient(
-                0f, 0f, orbR.coerceAtLeast(1f),
-                intArrayOf((secondaryAccent and 0x00FFFFFF) or (0x1E shl 24), Color.TRANSPARENT),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
+            wash2.shader = RadialGradient(
+                w * 0.12f, h * 0.85f, r.coerceAtLeast(1f),
+                intArrayOf(secondaryTint, Color.TRANSPARENT),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
             )
         }
-
-        val angle = phase * (Math.PI * 2.0)
-
-        // Drifting top-right aurora orb (translated, zero shader reallocation!)
-        val x1 = w * 0.78f + (cos(angle) * w * 0.10).toFloat()
-        val y1 = h * 0.16f + (sin(angle) * h * 0.05).toFloat()
-        canvas.save()
-        canvas.translate(x1, y1)
-        canvas.drawCircle(0f, 0f, orbR, orbPaint1)
-        canvas.restore()
-
-        // Drifting lower-left aurora orb
-        val x2 = w * 0.18f + (sin(angle) * w * 0.09).toFloat()
-        val y2 = h * 0.68f + (cos(angle) * h * 0.05).toFloat()
-        canvas.save()
-        canvas.translate(x2, y2)
-        canvas.drawCircle(0f, 0f, orbR, orbPaint2)
-        canvas.restore()
-
-        // Subtle 3D Perspective Cyber-Floor Grid at bottom 24%
-        val horizonY = h * 0.76f
-        val floorH = h - horizonY
-        gridPaint.color = (secondaryAccent and 0x00FFFFFF) or (0x12 shl 24)
-        val hLines = 6
-        for (i in 0..hLines) {
-            val u = ((i.toFloat() / hLines) + phase) % 1.0f
-            val y = horizonY + (u * u) * floorH
-            val alpha = (u * 26f).toInt().coerceIn(4, 28)
-            gridPaint.alpha = alpha
-            canvas.drawLine(0f, y, w, y, gridPaint)
-        }
-        gridPaint.alpha = 18
-        val vCols = 8
-        val vanishX = w * 0.5f
-        for (c in -vCols / 2..vCols / 2) {
-            val bottomX = vanishX + c * (w * 0.24f)
-            val topX = vanishX + c * (w * 0.06f)
-            canvas.drawLine(topX, horizonY, bottomX, h, gridPaint)
-        }
+        canvas.drawRect(0f, 0f, w, h, wash1)
+        canvas.drawRect(0f, 0f, w, h, wash2)
     }
 }

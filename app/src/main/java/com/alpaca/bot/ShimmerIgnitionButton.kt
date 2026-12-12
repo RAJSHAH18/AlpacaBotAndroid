@@ -43,7 +43,7 @@ class ShimmerIgnitionButton @JvmOverloads constructor(
     private val facePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dm.density * 1.2f
+        strokeWidth = dm.density * 1.1f
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -104,8 +104,7 @@ class ShimmerIgnitionButton @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
         val bevel = dp(3.5f)
@@ -114,53 +113,46 @@ class ShimmerIgnitionButton @JvmOverloads constructor(
         faceRect.set(0f, 0f, w, h - bevel)
 
         if (width != cachedW || height != cachedH || isLiveRunning != cachedMode) {
-            cachedW = width
-            cachedH = height
-            cachedMode = isLiveRunning
+            cachedW = width; cachedH = height; cachedMode = isLiveRunning
             if (isLiveRunning) {
-                basePaint.color = Color.parseColor("#8F102F")
+                basePaint.color = Color.parseColor("#9F1239")
                 facePaint.shader = LinearGradient(
                     0f, 0f, w, h,
-                    intArrayOf(Color.parseColor("#FF3366"), Color.parseColor("#D61646")),
+                    intArrayOf(Color.parseColor("#F43F5E"), Color.parseColor("#E11D48")),
                     null, Shader.TileMode.CLAMP
                 )
-                rimPaint.color = Color.parseColor("#99FF88AA")
+                rimPaint.color = Color.parseColor("#88FDA4AF")
             } else {
-                basePaint.color = Color.parseColor("#007A59")
+                basePaint.color = Color.parseColor("#047857")
                 facePaint.shader = LinearGradient(
                     0f, 0f, w, h,
-                    intArrayOf(Color.parseColor("#00F5A0"), Color.parseColor("#00C4E8")),
+                    intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#0284C7")),
                     null, Shader.TileMode.CLAMP
                 )
-                rimPaint.color = Color.parseColor("#AAFFFFFF")
+                rimPaint.color = Color.parseColor("#77FFFFFF")
             }
             sheenPaint.shader = LinearGradient(
-                0f, 0f, w * 0.32f, h * 0.55f,
-                intArrayOf(Color.TRANSPARENT, Color.parseColor("#58FFFFFF"), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
+                0f, 0f, w * 0.30f, h * 0.55f,
+                intArrayOf(Color.TRANSPARENT, Color.parseColor("#44FFFFFF"), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
             )
             clipPath.reset()
             clipPath.addRoundRect(faceRect, r, r, Path.Direction.CW)
         }
 
-        // 1. 3D Extruded Bottom Edge Bevel
         canvas.drawRoundRect(baseRect, r, r, basePaint)
-        // 2. Main Glowing Top Face
         canvas.drawRoundRect(faceRect, r, r, facePaint)
-        // 3. Sweeping Specular Light Sheen clipped strictly to face
         canvas.save()
         canvas.clipPath(clipPath)
         sheenMatrix.setTranslate(sheenPhase * w, 0f)
         sheenPaint.shader?.setLocalMatrix(sheenMatrix)
         canvas.drawRect(faceRect, sheenPaint)
         canvas.restore()
-        // 4. Crisp Rim Highlight
         canvas.drawRoundRect(faceRect, r, r, rimPaint)
-        // 5. High-Contrast Label
+
         labelPaint.textSize = sp(14.5f)
-        labelPaint.color = if (isLiveRunning) Color.WHITE else Color.parseColor("#03130E")
-        val label = if (isLiveRunning) "■   ABORT ENGINE" else "⚡  ENGAGE ENGINE"
+        labelPaint.color = Color.WHITE
+        val label = if (isLiveRunning) "■   STOP BOT" else "▶   START BOT"
         val ty = faceRect.centerY() - (labelPaint.descent() + labelPaint.ascent()) * 0.5f
         canvas.drawText(label, w * 0.5f, ty, labelPaint)
     }

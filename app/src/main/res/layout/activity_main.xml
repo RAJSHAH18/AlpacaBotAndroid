@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.7"
+                        android:text="v5.8 LIGHT"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -78,7 +78,7 @@
                     android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="● Standby • 3D Kinetic • Classic Core"
+                    android:text="● Ready • Clean Light View"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -602,7 +602,7 @@
                                 android:focusable="true"
                                 android:gravity="center"
                                 android:text="⚡ Auto-Capture"
-                                android:textColor="#04100C"
+                                android:textColor="#FFFFFF"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
 
@@ -657,7 +657,7 @@
                                     android:focusable="true"
                                     android:gravity="center"
                                     android:text="Open WePlay"
-                                    android:textColor="#04100C"
+                                    android:textColor="#FFFFFF"
                                     android:textSize="12sp"
                                     android:textStyle="bold" />
 
@@ -826,7 +826,7 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="IDs"
+                            android:text="Nums"
                             android:textColor="@color/text_secondary"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />
@@ -845,7 +845,7 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="Ivory"
+                            android:text="Reset"
                             android:textColor="@color/accent_cyan"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />
@@ -864,7 +864,7 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="1:1 ✓"
+                            android:text="Normal"
                             android:textColor="@color/accent_cyan"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />
@@ -932,7 +932,7 @@
                         android:layout_marginTop="4dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="Tap any tile to see hidden layers • Pinch to zoom • Switch 1:1 / Depth / Peel"
+                        android:text="White = Ready • Grey = Hidden • Tap any tile to X-Ray behind &amp; find nearest match"
                         android:textColor="@color/text_secondary"
                         android:textSize="10sp" />
                 </LinearLayout>
@@ -1049,22 +1049,72 @@
                         android:textColor="@color/accent_cyan"
                         android:textSize="11sp" />
 
-                    <!-- Interactive Tappable Chain Chips (Tap any hidden/blocking tile to jump right to it!) -->
-                    <HorizontalScrollView
-                        android:id="@+id/svStoryChips"
+                    <!-- Row A: Local X-Ray Hidden Behind Chips (Tap to jump & see behind that tile too!) -->
+                    <LinearLayout
+                        android:id="@+id/llStoryBehindBlock"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="7dp"
-                        android:scrollbars="none"
+                        android:orientation="vertical"
                         android:visibility="gone">
 
-                        <LinearLayout
-                            android:id="@+id/llStoryChips"
+                        <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal" />
-                    </HorizontalScrollView>
+                            android:text="👁️ HIDDEN BEHIND THIS TILE (TAP TO PEEK)"
+                            android:textColor="@color/text_muted"
+                            android:textSize="9sp"
+                            android:textStyle="bold" />
+
+                        <HorizontalScrollView
+                            android:id="@+id/svStoryChips"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:scrollbars="none">
+
+                            <LinearLayout
+                                android:id="@+id/llStoryChips"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal" />
+                        </HorizontalScrollView>
+                    </LinearLayout>
+
+                    <!-- Row B: Nearest Matching Same-Type Tiles (Tap to smoothly glide right there!) -->
+                    <LinearLayout
+                        android:id="@+id/llStoryNearestBlock"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="7dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/tvStoryNearestHeader"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="📍 NEAREST MATCHING TILES (TAP TO GO)"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="9sp"
+                            android:textStyle="bold" />
+
+                        <HorizontalScrollView
+                            android:id="@+id/svStoryNearest"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:scrollbars="none">
+
+                            <LinearLayout
+                                android:id="@+id/llStoryNearest"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal" />
+                        </HorizontalScrollView>
+                    </LinearLayout>
 
                     <!-- Quick Interactive Layman Action Row -->
                     <LinearLayout
@@ -1515,7 +1565,7 @@
                         android:lineSpacingExtra="6dp"
                         android:paddingBottom="16dp"
                         android:text="Ready. Tap Engage Engine or open 3D Arena."
-                        android:textColor="#D9E2EC"
+                        android:textColor="#1E293B"
                         android:textSize="12.5sp" />
                 </androidx.core.widget.NestedScrollView>
             </LinearLayout>
@@ -1670,7 +1720,7 @@
         android:id="@+id/victoryOverlayRoot"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#BF03060B"
+        android:background="#880F172A"
         android:clickable="true"
         android:elevation="24dp"
         android:focusable="true"
@@ -1816,7 +1866,7 @@
                 android:gravity="center"
                 android:letterSpacing="0.05"
                 android:text="CONTINUE"
-                android:textColor="#04100C"
+                android:textColor="#FFFFFF"
                 android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>

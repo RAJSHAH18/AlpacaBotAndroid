@@ -24,10 +24,9 @@ import android.view.animation.OvershootInterpolator
 import android.widget.Toast
 
 /**
- * Dedicated Animated System-Overlay Milestone Toast Engine (Draws directly OVER WePlay).
- * Features hardware-accelerated sweeping specular sheen, live shrinking progress drain bar,
- * glowing neon rim, and spring slide-in/out — strictly FLAG_NOT_TOUCHABLE so it NEVER
- * blocks a single tap inside WePlay!
+ * Clean White Animated System-Overlay Milestone Toast Engine (Draws directly OVER WePlay).
+ * Strictly FLAG_NOT_TOUCHABLE and called ONLY on Connected (lobby) & Match Complete (post-match),
+ * so it NEVER interrupts or delays a single move or solver pass!
  */
 object OverlayToastEngine {
 
@@ -53,9 +52,7 @@ object OverlayToastEngine {
                 Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
                 return@post
             }
-
             dismissNow()
-
             val overlayCtx: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
@@ -88,9 +85,7 @@ object OverlayToastEngine {
             val wPx = (metrics.widthPixels - (32f * dp).toInt()).coerceIn((250f * dp).toInt(), (368f * dp).toInt())
             val hPx = (64f * dp).toInt()
             val params = WindowManager.LayoutParams(
-                wPx,
-                hPx,
-                typeFlag,
+                wPx, hPx, typeFlag,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -109,25 +104,15 @@ object OverlayToastEngine {
                 currentWm = winMgr
                 pillView.startMotion()
                 pillView.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(290L)
-                    .setInterpolator(OvershootInterpolator(1.18f))
-                    .start()
+                    .alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(290L).setInterpolator(OvershootInterpolator(1.18f)).start()
 
                 val hideTask = Runnable {
                     val v = currentView ?: return@Runnable
                     v.animate()
-                        .alpha(0f)
-                        .translationY(-36f * dp)
-                        .scaleX(0.94f)
-                        .scaleY(0.94f)
-                        .setDuration(230L)
-                        .setInterpolator(DecelerateInterpolator())
-                        .withEndAction { dismissNow() }
-                        .start()
+                        .alpha(0f).translationY(-36f * dp).scaleX(0.94f).scaleY(0.94f)
+                        .setDuration(230L).setInterpolator(DecelerateInterpolator())
+                        .withEndAction { dismissNow() }.start()
                 }
                 hideRunnable = hideTask
                 mainHandler.postDelayed(hideTask, durationMs)
@@ -167,17 +152,17 @@ object OverlayToastEngine {
         private val barRect = RectF()
         private val clipPath = Path()
         private val sheenMatrix = Matrix()
-
         private var cachedW = 0
         private var cachedH = 0
         private var animFrac = 0f
         private var anim: ValueAnimator? = null
 
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#240F172A") }
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#FCFFFFFF") }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.7f) }
         private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#28FFFFFF") }
+        private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#E2E8F0") }
         private val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -188,78 +173,58 @@ object OverlayToastEngine {
             textAlign = Paint.Align.LEFT
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textSize = sp(12.8f)
+            color = Color.parseColor("#0F172A")
         }
         private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.LEFT
-            color = Color.parseColor("#DCE8F5")
+            color = Color.parseColor("#475569")
             textSize = sp(10.8f)
         }
 
         private val accentColor: Int = when (tone) {
-            Tone.MINT -> Color.parseColor("#00F5A0")
-            Tone.CYAN -> Color.parseColor("#00D4FF")
-            Tone.AMBER -> Color.parseColor("#FFB800")
-            Tone.CRIMSON -> Color.parseColor("#FF3366")
+            Tone.MINT -> Color.parseColor("#059669")
+            Tone.CYAN -> Color.parseColor("#0284C7")
+            Tone.AMBER -> Color.parseColor("#D97706")
+            Tone.CRIMSON -> Color.parseColor("#E11D48")
         }
-        private val bgStart: Int = when (tone) {
-            Tone.MINT -> Color.parseColor("#F5061D17")
-            Tone.CYAN -> Color.parseColor("#F5071726")
-            Tone.AMBER -> Color.parseColor("#F5211606")
-            Tone.CRIMSON -> Color.parseColor("#F5240811")
-        }
-        private val bgEnd: Int = Color.parseColor("#F50A111C")
 
         fun startMotion() {
             stopMotion()
             anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = totalDurationMs
                 interpolator = LinearInterpolator()
-                addUpdateListener {
-                    animFrac = it.animatedValue as Float
-                    invalidate()
-                }
+                addUpdateListener { animFrac = it.animatedValue as Float; invalidate() }
                 start()
             }
         }
 
-        fun stopMotion() {
-            anim?.cancel()
-            anim = null
-        }
+        fun stopMotion() { anim?.cancel(); anim = null }
 
-        override fun onDetachedFromWindow() {
-            stopMotion()
-            super.onDetachedFromWindow()
-        }
+        override fun onDetachedFromWindow() { stopMotion(); super.onDetachedFromWindow() }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
+            val w = width.toFloat(); val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
-
-            val pad = dp(2f)
-            val rad = dp(18f)
-            bgRect.set(pad, pad, w - pad, h - pad)
+            val pad = dp(3f); val rad = dp(18f)
+            bgRect.set(pad, pad - dp(1f), w - pad, h - pad - dp(1f))
 
             if (width != cachedW || height != cachedH) {
-                cachedW = width
-                cachedH = height
-                bgPaint.shader = LinearGradient(0f, 0f, w, h, bgStart, bgEnd, Shader.TileMode.CLAMP)
+                cachedW = width; cachedH = height
                 sheenPaint.shader = LinearGradient(
                     0f, 0f, w * 0.28f, h * 0.5f,
-                    intArrayOf(Color.TRANSPARENT, Color.parseColor("#30FFFFFF"), Color.TRANSPARENT),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP
+                    intArrayOf(Color.TRANSPARENT, (accentColor and 0x00FFFFFF) or (0x18 shl 24), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
                 clipPath.reset()
                 clipPath.addRoundRect(bgRect, rad, rad, Path.Direction.CW)
             }
 
-            // 1. Frosted Dark Gradient Card
+            // Soft elevation shadow + crisp pure white pill
+            barRect.set(bgRect.left + dp(1f), bgRect.top + dp(2.5f), bgRect.right + dp(1f), bgRect.bottom + dp(2.5f))
+            canvas.drawRoundRect(barRect, rad, rad, shadowPaint)
             canvas.drawRoundRect(bgRect, rad, rad, bgPaint)
 
-            // 2. Smooth Sweeping Specular Light Sheen
             canvas.save()
             canvas.clipPath(clipPath)
             val sheenX = ((animFrac * 2.4f) % 1.6f - 0.3f) * w
@@ -267,7 +232,6 @@ object OverlayToastEngine {
             sheenPaint.shader?.setLocalMatrix(sheenMatrix)
             canvas.drawRect(bgRect, sheenPaint)
 
-            // 3. Animated Live Drain Bar at Bottom Edge
             val barH = dp(3.0f)
             val barY = bgRect.bottom - barH
             barRect.set(bgRect.left, barY, bgRect.right, bgRect.bottom)
@@ -277,26 +241,21 @@ object OverlayToastEngine {
             canvas.drawRect(barRect, barFillPaint)
             canvas.restore()
 
-            // 4. Glowing Neon Rim
             rimPaint.color = accentColor
             canvas.drawRoundRect(bgRect, rad, rad, rimPaint)
 
-            // 5. Left Luminous Icon Badge Circle
-            val iconCx = dp(28f)
-            val iconCy = (h - dp(3f)) * 0.5f
-            badgeBgPaint.color = (accentColor and 0x00FFFFFF) or (0x2E shl 24)
+            val iconCx = dp(29f); val iconCy = (h - dp(4f)) * 0.5f
+            badgeBgPaint.color = (accentColor and 0x00FFFFFF) or (0x20 shl 24)
             canvas.drawCircle(iconCx, iconCy, dp(16f), badgeBgPaint)
             iconPaint.color = accentColor
             val ity = iconCy - (iconPaint.descent() + iconPaint.ascent()) * 0.5f
             canvas.drawText(iconBadge, iconCx, ity, iconPaint)
 
-            // 6. Crisp Headline & Layman Subtitle
-            val txtX = dp(52f)
+            val txtX = dp(53f)
             val maxTxtW = (w - txtX - dp(14f)).coerceAtLeast(dp(60f))
-            titlePaint.color = accentColor
-            canvas.drawText(ellipsize(titleText, titlePaint, maxTxtW), txtX, dp(25.5f), titlePaint)
+            canvas.drawText(ellipsize(titleText, titlePaint, maxTxtW), txtX, dp(25f), titlePaint)
             if (subText.isNotBlank()) {
-                canvas.drawText(ellipsize(subText, subPaint, maxTxtW), txtX, dp(43.5f), subPaint)
+                canvas.drawText(ellipsize(subText, subPaint, maxTxtW), txtX, dp(42.5f), subPaint)
             }
         }
 

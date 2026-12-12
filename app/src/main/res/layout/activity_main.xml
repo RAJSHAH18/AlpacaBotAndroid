@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.5 3D"
+                        android:text="APEX 5.7"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -818,7 +818,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
-                            android:background="@drawable/bg_chip_emerald"
+                            android:background="@drawable/bg_subcard"
                             android:clickable="true"
                             android:ellipsize="end"
                             android:focusable="true"
@@ -826,8 +826,8 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="IDs ✓"
-                            android:textColor="@color/accent_cyan"
+                            android:text="IDs"
+                            android:textColor="@color/text_secondary"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />
 
@@ -864,7 +864,7 @@
                             android:maxLines="1"
                             android:paddingTop="4.5dp"
                             android:paddingBottom="4.5dp"
-                            android:text="3D ✓"
+                            android:text="1:1 ✓"
                             android:textColor="@color/accent_cyan"
                             android:textSize="9.5sp"
                             android:textStyle="bold" />
@@ -907,26 +907,210 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
+                    <!-- Live Layman Insight Bar (Ready Matches + Open Count + Tray Safety) -->
+                    <TextView
+                        android:id="@+id/tvMapInsightBar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_subcard"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:paddingStart="9dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="9dp"
+                        android:paddingBottom="4dp"
+                        android:text="✨ Ready • Tap ▶ Demo or start a match for live insights"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
                     <TextView
                         android:id="@+id/tvMapInspectInfo"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
+                        android:layout_marginTop="4dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="Tap any tile to see what's hidden behind it (1st → 2nd → 3rd)"
+                        android:text="Tap any tile to see hidden layers • Pinch to zoom • Switch 1:1 / Depth / Peel"
                         android:textColor="@color/text_secondary"
-                        android:textSize="10.5sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
 
-                <!-- Full-Height 1:1 3D Extruded Crazy Alpaca Board + 5-Diamond Bar + 7-Slot Tray -->
+                <!-- Full-Height 1:1 Crystal Crazy Alpaca Board + Warehouse + 7-Slot Tray -->
                 <com.alpaca.bot.LiveBoard3DView
                     android:id="@+id/liveBoard3D"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_marginTop="7dp"
+                    android:layout_marginTop="6dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_glass_card_3d" />
+
+                <!-- Interactive Layman Tile Story Card (Appears cleanly BELOW board when you tap ANY tile!) -->
+                <LinearLayout
+                    android:id="@+id/tileStoryCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_stage_3d_front"
+                    android:orientation="vertical"
+                    android:paddingStart="12dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="10dp"
+                    android:visibility="gone">
+
+                    <!-- Row 1: Tile Name + Ready/Blocked Badge + Back + Close -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvStoryTitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="🥕 Carrot"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvStoryBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_chip_emerald"
+                            android:paddingStart="8dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="2dp"
+                            android:text="Ready to Pick ✓"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+
+                        <TextView
+                            android:id="@+id/btnStoryBack"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_chip_indigo"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="8dp"
+                            android:paddingTop="2.5dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="2.5dp"
+                            android:text="← Back"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/btnStoryClose"
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:background="@drawable/bg_subcard"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="✕"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- 2-Sentence Plain-English Layman Explanation -->
+                    <TextView
+                        android:id="@+id/tvStorySentence1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="2dp"
+                        android:text=""
+                        android:textColor="@color/text_primary"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/tvStorySentence2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:lineSpacingExtra="2dp"
+                        android:text=""
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11sp" />
+
+                    <!-- Interactive Tappable Chain Chips (Tap any hidden/blocking tile to jump right to it!) -->
+                    <HorizontalScrollView
+                        android:id="@+id/svStoryChips"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="7dp"
+                        android:scrollbars="none"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/llStoryChips"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
+
+                    <!-- Quick Interactive Layman Action Row -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="7dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnStorySpotlightAll"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1.15"
+                            android:background="@drawable/bg_chip_emerald"
+                            android:clickable="true"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:maxLines="1"
+                            android:paddingTop="5dp"
+                            android:paddingBottom="5dp"
+                            android:text="✦ Highlight All"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnStoryPeelFloor"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_chip_amber"
+                            android:clickable="true"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:maxLines="1"
+                            android:paddingTop="5dp"
+                            android:paddingBottom="5dp"
+                            android:text="◎ Peel to Floor"
+                            android:textColor="@color/accent_amber"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
 
             <!-- ============================================================= -->

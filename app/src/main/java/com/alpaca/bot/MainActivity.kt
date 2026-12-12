@@ -26,6 +26,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -123,6 +124,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMapStagePill: TextView
     private lateinit var tvMapTimer: TextView
     private lateinit var tvMapLeftPill: TextView
+    private lateinit var tvMapInsightBar: TextView
     private lateinit var tvMapInspectInfo: TextView
     private lateinit var btnMapIds: TextView
     private lateinit var btnMapStyle: TextView
@@ -130,6 +132,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMapXRay: TextView
     private lateinit var btnMapDemo: TextView
     private lateinit var liveBoard3D: LiveBoard3DView
+    private lateinit var tileStoryCard: LinearLayout
+    private lateinit var tvStoryTitle: TextView
+    private lateinit var tvStoryBadge: TextView
+    private lateinit var btnStoryBack: TextView
+    private lateinit var btnStoryClose: TextView
+    private lateinit var tvStorySentence1: TextView
+    private lateinit var tvStorySentence2: TextView
+    private lateinit var svStoryChips: HorizontalScrollView
+    private lateinit var llStoryChips: LinearLayout
+    private lateinit var btnStorySpotlightAll: TextView
+    private lateinit var btnStoryPeelFloor: TextView
 
     // One-Time Solo Setup Card
     private lateinit var cardFirstTimeSetup: LinearLayout
@@ -185,6 +198,8 @@ class MainActivity : AppCompatActivity() {
     private var isHeroFlippedToMap: Boolean = false
     private var isHeroFlipping: Boolean = false
     private var isActivityResumed: Boolean = false
+    private val storyBackStack = ArrayList<Int>(16)
+    private var activeStoryReport: TileStoryReport? = null
 
     private var lastStageForToast: String = "READY"
     private var lastPlanForToast: String = ""
@@ -291,6 +306,7 @@ class MainActivity : AppCompatActivity() {
         tvMapStagePill = findViewById(R.id.tvMapStagePill)
         tvMapTimer = findViewById(R.id.tvMapTimer)
         tvMapLeftPill = findViewById(R.id.tvMapLeftPill)
+        tvMapInsightBar = findViewById(R.id.tvMapInsightBar)
         tvMapInspectInfo = findViewById(R.id.tvMapInspectInfo)
         btnMapIds = findViewById(R.id.btnMapIds)
         btnMapStyle = findViewById(R.id.btnMapStyle)
@@ -298,6 +314,17 @@ class MainActivity : AppCompatActivity() {
         btnMapXRay = findViewById(R.id.btnMapXRay)
         btnMapDemo = findViewById(R.id.btnMapDemo)
         liveBoard3D = findViewById(R.id.liveBoard3D)
+        tileStoryCard = findViewById(R.id.tileStoryCard)
+        tvStoryTitle = findViewById(R.id.tvStoryTitle)
+        tvStoryBadge = findViewById(R.id.tvStoryBadge)
+        btnStoryBack = findViewById(R.id.btnStoryBack)
+        btnStoryClose = findViewById(R.id.btnStoryClose)
+        tvStorySentence1 = findViewById(R.id.tvStorySentence1)
+        tvStorySentence2 = findViewById(R.id.tvStorySentence2)
+        svStoryChips = findViewById(R.id.svStoryChips)
+        llStoryChips = findViewById(R.id.llStoryChips)
+        btnStorySpotlightAll = findViewById(R.id.btnStorySpotlightAll)
+        btnStoryPeelFloor = findViewById(R.id.btnStoryPeelFloor)
 
         cardFirstTimeSetup = findViewById(R.id.cardFirstTimeSetup)
         btnAutoCapture = findViewById(R.id.btnAutoCapture)
@@ -469,6 +496,41 @@ class MainActivity : AppCompatActivity() {
             tvMapInspectInfo.text = info
             liveBoard3D.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
+        liveBoard3D.onInsightUpdated = { insight ->
+            tvMapInsightBar.text = insight.headline
+            val colRes = when (insight.traySafetyLevel) {
+                2 -> R.color.accent_rose
+                1 -> R.color.accent_amber
+                else -> R.color.accent_cyan
+            }
+            tvMapInsightBar.setTextColor(ContextCompat.getColor(this, colRes))
+        }
+        liveBoard3D.onTileStoryChanged = { report ->
+            renderInteractiveTileStory(report)
+        }
+        btnStoryClose.setOnClickListener {
+            storyBackStack.clear()
+            liveBoard3D.clearInspection(notify = true)
+            liveBoard3D.invalidate()
+        }
+        btnStoryBack.setOnClickListener {
+            if (storyBackStack.isNotEmpty()) {
+                val prevIdx = storyBackStack.removeAt(storyBackStack.lastIndex)
+                liveBoard3D.inspectBlockByIndex(prevIdx, autoPeelIfHidden = true)
+            }
+        }
+        btnStorySpotlightAll.setOnClickListener {
+            val rep = activeStoryReport ?: return@setOnClickListener
+            storyBackStack.clear()
+            liveBoard3D.spotlightType(rep.tileType)
+        }
+        btnStoryPeelFloor.setOnClickListener {
+            val rep = activeStoryReport ?: return@setOnClickListener
+            liveBoard3D.peelToLayer(rep.layer)
+            btnMap3D.text = "Peel ✓"
+            btnMap3D.setBackgroundResource(R.drawable.bg_chip_amber)
+            btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+        }
         btnMapIds.setOnClickListener {
             val next = !liveBoard3D.showTypeIds
             liveBoard3D.showTypeIds = next
@@ -501,19 +563,32 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnMap3D.setOnClickListener {
-            val next = !liveBoard3D.is3DDepthEnabled
-            liveBoard3D.is3DDepthEnabled = next
-            miniBoard3D.is3DDepthEnabled = next
-            if (next) {
-                btnMap3D.text = "3D ✓"
-                btnMap3D.setBackgroundResource(R.drawable.bg_chip_emerald)
-                btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-                showScenarioToast(ToastTone.MINT, "3D Depth Enabled", "Extruded tile stacks & layer shadows ON")
-            } else {
-                btnMap3D.text = "Flat"
-                btnMap3D.setBackgroundResource(R.drawable.bg_subcard)
-                btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-                showScenarioToast(ToastTone.CYAN, "Flat Top-Down View", "Exact 2D WePlay layout")
+            val nextMode = when (liveBoard3D.viewMode) {
+                BoardViewMode.GAME_1TO1 -> BoardViewMode.DEPTH_3D
+                BoardViewMode.DEPTH_3D -> BoardViewMode.LAYER_PEEL
+                BoardViewMode.LAYER_PEEL -> BoardViewMode.GAME_1TO1
+            }
+            liveBoard3D.viewMode = nextMode
+            miniBoard3D.viewMode = if (nextMode == BoardViewMode.LAYER_PEEL) BoardViewMode.GAME_1TO1 else nextMode
+            when (nextMode) {
+                BoardViewMode.GAME_1TO1 -> {
+                    btnMap3D.text = "1:1 ✓"
+                    btnMap3D.setBackgroundResource(R.drawable.bg_chip_emerald)
+                    btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+                    showScenarioToast(ToastTone.MINT, "1:1 Crazy Alpaca View", "Exact clean game layout — zero smearing, huge crisp tiles")
+                }
+                BoardViewMode.DEPTH_3D -> {
+                    btnMap3D.text = "Depth"
+                    btnMap3D.setBackgroundResource(R.drawable.bg_chip_indigo)
+                    btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_indigo))
+                    showScenarioToast(ToastTone.CYAN, "Smart 3D Depth View", "Clamped 3D tower perspective — never overlaps")
+                }
+                BoardViewMode.LAYER_PEEL -> {
+                    btnMap3D.text = "Peel ✓"
+                    btnMap3D.setBackgroundResource(R.drawable.bg_chip_amber)
+                    btnMap3D.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+                    showScenarioToast(ToastTone.AMBER, "Layer Peel View Active", "Slide the green bar at bottom to peel away top layers!")
+                }
             }
         }
         btnMapXRay.setOnClickListener {
@@ -583,6 +658,89 @@ class MainActivity : AppCompatActivity() {
         victoryOverlayRoot.setOnClickListener { hideVictoryOverlay() }
 
         observeEngineState()
+    }
+
+    
+    /**
+     * Renders the Interactive 2-Sentence Layman Tile Story Card cleanly below the 1:1 Board
+     * (never overlaps tiles!), with tappable chips to drill into blocking or hidden tiles!
+     */
+    private fun renderInteractiveTileStory(report: TileStoryReport?) {
+        activeStoryReport = report
+        if (report == null) {
+            storyBackStack.clear()
+            if (tileStoryCard.visibility == View.VISIBLE) {
+                tileStoryCard.animate()
+                    .alpha(0f)
+                    .translationY(16f * resources.displayMetrics.density)
+                    .setDuration(150L)
+                    .withEndAction { tileStoryCard.visibility = View.GONE }
+                    .start()
+            }
+            return
+        }
+
+        tvStoryTitle.text = "${report.emojiTitle}  (Floor ${report.layer})"
+        tvStoryBadge.text = report.statusBadge
+        if (report.isOpen) {
+            tvStoryBadge.setBackgroundResource(R.drawable.bg_chip_emerald)
+            tvStoryBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+        } else {
+            tvStoryBadge.setBackgroundResource(R.drawable.bg_chip_crimson)
+            tvStoryBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_rose))
+        }
+        btnStoryBack.visibility = if (storyBackStack.isNotEmpty()) View.VISIBLE else View.GONE
+
+        tvStorySentence1.text = report.sentence1
+        tvStorySentence2.text = report.sentence2
+        btnStorySpotlightAll.text = "✦ All ${report.tileName}s (${report.remainingOfType} left)"
+        btnStoryPeelFloor.text = "◎ Peel to Floor ${report.layer}"
+
+        llStoryChips.removeAllViews()
+        val dp = resources.displayMetrics.density
+        fun addChainChip(prefix: String, ref: StoryTileRef, bgRes: Int, colorRes: Int) {
+            val tv = TextView(this).apply {
+                text = "$prefix ${BoardTileRenderer.typeEmojiLabel(ref.tileType)}${if (ref.unlocksDirectly) " ✓" else ""}"
+                textSize = 10f
+                setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setBackgroundResource(bgRes)
+                setPadding((9 * dp).toInt(), (4 * dp).toInt(), (9 * dp).toInt(), (4 * dp).toInt())
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * dp).toInt() }
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    storyBackStack.add(report.blockIdx)
+                    if (storyBackStack.size > 12) storyBackStack.removeAt(0)
+                    liveBoard3D.inspectBlockByIndex(ref.blockIdx, autoPeelIfHidden = true)
+                }
+            }
+            llStoryChips.addView(tv)
+        }
+
+        for (r in report.blockingTiles.take(3)) addChainChip("▲ Top:", r, R.drawable.bg_chip_crimson, R.color.accent_rose)
+        for (r in report.layer1Tiles.take(4)) addChainChip("1st:", r, R.drawable.bg_chip_indigo, R.color.accent_indigo)
+        for (r in report.layer2Tiles.take(3)) addChainChip("2nd:", r, R.drawable.bg_chip_amber, R.color.accent_amber)
+        for (r in report.layer3Tiles.take(2)) addChainChip("3rd:", r, R.drawable.bg_subcard, R.color.text_secondary)
+
+        svStoryChips.visibility = if (llStoryChips.childCount > 0) View.VISIBLE else View.GONE
+        svStoryChips.scrollTo(0, 0)
+
+        if (tileStoryCard.visibility != View.VISIBLE) {
+            tileStoryCard.visibility = View.VISIBLE
+            tileStoryCard.alpha = 0f
+            tileStoryCard.translationY = 18f * dp
+            tileStoryCard.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(200L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun flipHeroStage() {

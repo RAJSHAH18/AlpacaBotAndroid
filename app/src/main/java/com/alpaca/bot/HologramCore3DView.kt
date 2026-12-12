@@ -33,7 +33,7 @@ class HologramCore3DView @JvmOverloads constructor(
 
     private var stageBadge: String = "READY"
     private var headlineText: String = "STANDBY"
-    private var subText: String = "APEX 5.5 3D CORE"
+    private var subText: String = "APEX 5.7 CRYSTAL"
     private var planTag: String = ""
     private var timerTag: String = ""
     private var targetPercent: Float = 0f
@@ -133,7 +133,7 @@ class HologramCore3DView @JvmOverloads constructor(
             "FINISHING" -> "HOLDING 45.22s"
             "COMPLETE" -> "MATCH COMPLETE"
             "WAITING" -> "SCANNING ROOM"
-            else -> "APEX 5.5 3D CORE"
+            else -> "APEX 5.7 CRYSTAL"
         }
 
         planTag = if (planStatus.isNotEmpty() && total > 0) {

@@ -957,6 +957,16 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 val modeName = if (cfg.isTrioMode) "Trio" else "Solo"
                 BotLogBus.log("Connected ($modeName)")
                 BotLogBus.notifyConnected(modeName)
+                appCtx?.let {
+                    OverlayToastEngine.showOverWePlay(
+                        ctx = it,
+                        tone = OverlayToastEngine.Tone.CYAN,
+                        iconBadge = "⚡",
+                        title = "ALPACA PRO CONNECTED ✓",
+                        subtitle = "$modeName Mode Active • Waiting for Match",
+                        durationMs = 2400L
+                    )
+                }
                 BotLogBus.updateProgress(
                     stageBadge = "WAITING",
                     headline = "Waiting for Match",
@@ -3377,13 +3387,15 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         }
         LiveBoardBus.onMatchFinished(isFull, mCtx.frozenElapsedLabel, mCtx.planProfile)
         appCtx?.let {
-            FloatingControlOverlay.showCompletionBannerOverWePlay(
+            val pctStr = if (total > 0) "$finalCleared/$total ($finalPct%)" else "Done"
+            val tStr = if (mCtx.frozenElapsedLabel.isNotBlank()) " • ${mCtx.frozenElapsedLabel}" else ""
+            OverlayToastEngine.showOverWePlay(
                 ctx = it,
-                isFull = isFull,
-                cleared = finalCleared,
-                total = total,
-                timeLabel = mCtx.frozenElapsedLabel,
-                wins = wins
+                tone = if (isFull) OverlayToastEngine.Tone.MINT else OverlayToastEngine.Tone.AMBER,
+                iconBadge = if (isFull) "🏆" else "⚡",
+                title = if (isFull) "FULL PUZZLE CLEARED ✓" else "STAGE 2 COMPLETE",
+                subtitle = "$pctStr$tStr • 🔥 $wins Win${if (wins == 1) "" else "s"}",
+                durationMs = 4200L
             )
         }
         triggerAutoStopAfterCompletion(summary)

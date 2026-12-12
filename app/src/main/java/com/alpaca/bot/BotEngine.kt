@@ -406,6 +406,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 uiBlockTypeById[b.id] = b.type
                 uiRemByType[b.type] = (uiRemByType[b.type] ?: 0) + 1
             }
+            LiveBoardBus.loadBoard(stageBadge, stageTitle, blocks)
         }
 
         fun recordUiTouch(blockId: String) {
@@ -415,6 +416,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 if (cur > 0) uiRemByType[t] = cur - 1
             }
             uiCleared = (uiCleared + 1).coerceAtMost(uiTotal)
+            LiveBoardBus.onTileTouched(blockId)
         }
 
         fun recordUiHotTime(elimType: Int) {
@@ -422,6 +424,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             if (cnt > 0) {
                 uiCleared = (uiCleared + cnt).coerceAtMost(uiTotal)
             }
+            LiveBoardBus.onHotTime(elimType)
         }
     }
 
@@ -3351,6 +3354,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         } else {
             BotLogBus.log("Stage 2 Complete ✓ — Auto-stopped")
         }
+        LiveBoardBus.onMatchFinished(isFull)
         triggerAutoStopAfterCompletion(summary)
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.alpaca.bot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "5.4.0"
+        versionCode = 28
+        versionName = "5.4.1"
 
         externalNativeBuild {
             cmake {

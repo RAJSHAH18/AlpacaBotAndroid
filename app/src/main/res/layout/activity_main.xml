@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.4 3D"
+                        android:text="APEX 5.4.1"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -78,7 +78,7 @@
                     android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="● Standby • 3D Kinetic • Zero-SOS Sync"
+                    android:text="● Standby • 3D Kinetic • Classic Core"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -491,7 +491,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="Zero-SOS Sync + 4W"
+                                android:text="Classic Core + 4W"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="11sp" />
                         </LinearLayout>

@@ -401,7 +401,7 @@ class MainActivity : AppCompatActivity() {
             autoSaveCurrentInputs()
             FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
-            showScenarioToast(ToastTone.CYAN, "Solo 1P Mode", "Unstoppable Zero-SOS CMD_SYNC + 4-Wave NEON")
+            showScenarioToast(ToastTone.CYAN, "Solo 1P Mode", "Classic v4.5.2 Core + 4-Wave NEON")
         }
         val onSelectTrio = View.OnClickListener {
             stopWePlayCaptureService()
@@ -1158,7 +1158,7 @@ class MainActivity : AppCompatActivity() {
                     showScenarioToast(
                         ToastTone.MINT,
                         "Connected Successfully ✓",
-                        "${ev.modeName} mode linked • Zero-SOS CMD_SYNC ready",
+                        "${ev.modeName} mode linked • Classic Core ready",
                         queueIfBackground = true
                     )
                 }
@@ -1168,11 +1168,11 @@ class MainActivity : AppCompatActivity() {
             BotLogBus.running.collectLatest { isRunning ->
                 btnStartStop.setEngineRunning(isRunning)
                 if (isRunning) {
-                    tvLiveHeaderState.text = "● Live • C++17 ${NativeSolver.recommendedThreads(0)}T • Zero-SOS Sync"
+                    tvLiveHeaderState.text = "● Live • C++17 ${NativeSolver.recommendedThreads(0)}T • Classic Core"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
                     btnMapDemo.text = "Live Sync"
                 } else {
-                    tvLiveHeaderState.text = "● Standby • 3D Kinetic • Zero-SOS Sync"
+                    tvLiveHeaderState.text = "● Standby • 3D Kinetic • Classic Core"
                     tvLiveHeaderState.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                     if (!LiveBoardBus.isDemoRunning()) btnMapDemo.text = "▶ Preview"
                 }

@@ -44,11 +44,11 @@ jobs:
         run: gradle assembleRelease --stacktrace
 
       - name: Rename Release APK for direct download
-        run: cp app/build/outputs/apk/release/app-release.apk AlpacaPro-v5.0.apk
+        run: cp app/build/outputs/apk/release/app-release.apk AlpacaPro-v5.1.apk
 
       - name: Upload Direct-Download APK
         uses: actions/upload-artifact@v7
         with:
-          path: AlpacaPro-v5.0.apk
+          path: AlpacaPro-v5.1.apk
           archive: false
           if-no-files-found: error

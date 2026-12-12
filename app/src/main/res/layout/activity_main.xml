@@ -4,7 +4,7 @@
     android:layout_height="match_parent"
     android:background="@color/bg_primary">
 
-    <!-- Layer 0: Reactive 3D Perspective Cyber-Grid & Aurora Orb Backdrop -->
+    <!-- Layer 0: Reactive 3D Perspective Cyber-Grid & Aurora Backdrop -->
     <com.alpaca.bot.AmbientBackdropView
         android:id="@+id/ambientBackdrop"
         android:layout_width="match_parent"
@@ -17,7 +17,7 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Sleek Minimal Apex 5.0 Header Strip -->
+        <!-- Sleek Minimal Apex 5.1 3D Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.0 3D"
+                        android:text="APEX 5.1 3D"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -78,7 +78,7 @@
                     android:layout_marginTop="1dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="● Standby • C++17 4-Wave"
+                    android:text="● Standby • 3D Kinetic • Zero-SOS Sync"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -107,7 +107,7 @@
             android:layout_weight="1">
 
             <!-- ============================================================= -->
-            <!-- TAB 1: CONTROL DECK                                           -->
+            <!-- TAB 1: SPATIAL 3D CONTROL DECK                                -->
             <!-- ============================================================= -->
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/panelCockpit"
@@ -121,254 +121,341 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
                     android:orientation="vertical"
                     android:paddingStart="14dp"
                     android:paddingTop="4dp"
                     android:paddingEnd="14dp"
                     android:paddingBottom="24dp">
 
-                    <!-- Apex 3D Kinetic Reactor Telemetry Card -->
-                    <LinearLayout
-                        android:id="@+id/cardReactor"
+                    <!-- SPATIAL 3D FLIP HERO STAGE (Front = 3D Gyroscope Core | Back = Live 1:1 3D Board) -->
+                    <FrameLayout
+                        android:id="@+id/heroFlipStage"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:background="@drawable/bg_cockpit_card"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:paddingStart="14dp"
-                        android:paddingTop="14dp"
-                        android:paddingEnd="14dp"
-                        android:paddingBottom="14dp">
+                        android:clipChildren="false"
+                        android:clipToPadding="false">
 
-                        <!-- Compact 3-Phase Pipeline Strip -->
+                        <!-- FRONT FACE: 3D Gyroscopic Hologram Core -->
                         <LinearLayout
+                            android:id="@+id/heroFrontFace"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
+                            android:background="@drawable/bg_stage_3d_front"
+                            android:gravity="center_horizontal"
+                            android:orientation="vertical"
+                            android:paddingStart="14dp"
+                            android:paddingTop="13dp"
+                            android:paddingEnd="14dp"
+                            android:paddingBottom="13dp">
+
+                            <!-- 3-Phase Neon Pipeline Strip -->
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/stepStage1"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_step_idle"
+                                    android:gravity="center"
+                                    android:paddingTop="4dp"
+                                    android:paddingBottom="4dp"
+                                    android:text="01 • STAGE 1"
+                                    android:textColor="@color/text_muted"
+                                    android:textSize="9.5sp"
+                                    android:textStyle="bold" />
+
+                                <View
+                                    android:layout_width="5dp"
+                                    android:layout_height="1dp"
+                                    android:layout_marginStart="3dp"
+                                    android:layout_marginEnd="3dp"
+                                    android:background="@color/stroke_subtle" />
+
+                                <TextView
+                                    android:id="@+id/stepStage2"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_step_idle"
+                                    android:gravity="center"
+                                    android:paddingTop="4dp"
+                                    android:paddingBottom="4dp"
+                                    android:text="02 • STAGE 2"
+                                    android:textColor="@color/text_muted"
+                                    android:textSize="9.5sp"
+                                    android:textStyle="bold" />
+
+                                <View
+                                    android:layout_width="5dp"
+                                    android:layout_height="1dp"
+                                    android:layout_marginStart="3dp"
+                                    android:layout_marginEnd="3dp"
+                                    android:background="@color/stroke_subtle" />
+
+                                <TextView
+                                    android:id="@+id/stepFinish"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_step_idle"
+                                    android:gravity="center"
+                                    android:paddingTop="4dp"
+                                    android:paddingBottom="4dp"
+                                    android:text="03 • 45s WIN"
+                                    android:textColor="@color/text_muted"
+                                    android:textSize="9.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <!-- True 3D Spherical-Projected Gyroscopic Core -->
+                            <com.alpaca.bot.HologramCore3DView
+                                android:id="@+id/hologramCore3D"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp" />
 
                             <TextView
-                                android:id="@+id/stepStage1"
-                                android:layout_width="0dp"
+                                android:id="@+id/tvStatusDetail"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_step_idle"
+                                android:layout_marginTop="2dp"
+                                android:ellipsize="end"
                                 android:gravity="center"
-                                android:paddingTop="4dp"
-                                android:paddingBottom="4dp"
-                                android:text="01 • STAGE 1"
-                                android:textColor="@color/text_muted"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:maxLines="2"
+                                android:text="Tap Engage Engine or Flip 3D for Live Map"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12sp" />
 
-                            <View
-                                android:layout_width="6dp"
-                                android:layout_height="1dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_marginEnd="3dp"
-                                android:background="@color/stroke_subtle" />
-
-                            <TextView
-                                android:id="@+id/stepStage2"
-                                android:layout_width="0dp"
+                            <!-- 3-Metric Micro Telemetry Strip -->
+                            <LinearLayout
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_step_idle"
-                                android:gravity="center"
-                                android:paddingTop="4dp"
-                                android:paddingBottom="4dp"
-                                android:text="02 • STAGE 2"
-                                android:textColor="@color/text_muted"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:layout_marginTop="11dp"
+                                android:orientation="horizontal">
 
-                            <View
-                                android:layout_width="6dp"
-                                android:layout_height="1dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_marginEnd="3dp"
-                                android:background="@color/stroke_subtle" />
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="4dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_subcard"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:padding="8dp">
 
-                            <TextView
-                                android:id="@+id/stepFinish"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_step_idle"
-                                android:gravity="center"
-                                android:paddingTop="4dp"
-                                android:paddingBottom="4dp"
-                                android:text="03 • 45s WIN"
-                                android:textColor="@color/text_muted"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="MODE"
+                                        android:textColor="@color/text_muted"
+                                        android:textSize="9sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/tvStatMode"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="Solo 1P"
+                                        android:textColor="@color/text_primary"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/cardStatWins"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="4dp"
+                                    android:layout_marginEnd="4dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_subcard"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:padding="8dp">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="FULL WINS"
+                                        android:textColor="@color/text_muted"
+                                        android:textSize="9sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/tvSessionWins"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="0 Wins"
+                                        android:textColor="@color/accent_cyan"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/cardStatFloat"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="4dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_subcard"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:gravity="center"
+                                    android:orientation="vertical"
+                                    android:padding="8dp">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="WIDGET"
+                                        android:textColor="@color/text_muted"
+                                        android:textSize="9sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/tvStatFloat"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="Off"
+                                        android:textColor="@color/accent_indigo"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </LinearLayout>
                         </LinearLayout>
 
-                        <!-- 3D Kinetic Reactor Dial -->
-                        <com.alpaca.bot.OrbitalHudView
-                            android:id="@+id/orbitalHud"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp" />
-
-                        <TextView
-                            android:id="@+id/tvStatusDetail"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="Tap Launch Engine or open Live 3D Map"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
-
-                        <!-- 3-Metric Micro Telemetry Strip -->
+                        <!-- BACK FACE: Embedded Live 1:1 3D Crazy Alpaca Board Stage -->
                         <LinearLayout
+                            android:id="@+id/heroBackFace"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:orientation="horizontal">
+                            android:layout_height="312dp"
+                            android:background="@drawable/bg_stage_3d_back"
+                            android:orientation="vertical"
+                            android:padding="12dp"
+                            android:visibility="gone">
 
                             <LinearLayout
-                                android:layout_width="0dp"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_subcard"
-                                android:gravity="center"
-                                android:orientation="vertical"
-                                android:padding="8dp">
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
 
                                 <TextView
-                                    android:layout_width="wrap_content"
+                                    android:layout_width="0dp"
                                     android:layout_height="wrap_content"
-                                    android:text="MODE"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="9sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/tvStatMode"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="Solo 1P"
-                                    android:textColor="@color/text_primary"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/cardStatWins"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_subcard"
-                                android:clickable="true"
-                                android:focusable="true"
-                                android:gravity="center"
-                                android:orientation="vertical"
-                                android:padding="8dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="FULL WINS"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="9sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/tvSessionWins"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="0 Wins"
-                                    android:textColor="@color/accent_cyan"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/cardStatFloat"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_subcard"
-                                android:clickable="true"
-                                android:focusable="true"
-                                android:gravity="center"
-                                android:orientation="vertical"
-                                android:padding="8dp">
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="WIDGET"
-                                    android:textColor="@color/text_muted"
-                                    android:textSize="9sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/tvStatFloat"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="Off"
+                                    android:layout_weight="1"
+                                    android:text="◈ LIVE 1:1 3D BOARD"
                                     android:textColor="@color/accent_indigo"
-                                    android:textSize="12sp"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/btnBackExpandArena"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:background="@drawable/bg_chip_emerald"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:paddingStart="9dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingEnd="9dp"
+                                    android:paddingBottom="3dp"
+                                    android:text="⤢ Full Arena"
+                                    android:textColor="@color/accent_cyan"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/btnBackFlipCore"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_chip_indigo"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:paddingStart="9dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingEnd="9dp"
+                                    android:paddingBottom="3dp"
+                                    android:text="↻ Core"
+                                    android:textColor="@color/accent_indigo"
+                                    android:textSize="10.5sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
-                        </LinearLayout>
-                    </LinearLayout>
 
-                    <!-- Tactile Primary Action Dock -->
+                            <com.alpaca.bot.LiveBoard3DView
+                                android:id="@+id/miniBoard3D"
+                                android:layout_width="match_parent"
+                                android:layout_height="0dp"
+                                android:layout_marginTop="6dp"
+                                android:layout_weight="1" />
+                        </LinearLayout>
+                    </FrameLayout>
+
+                    <!-- Thumb-Zone 3D Specular Sheen Ignition Pill + Twin 3D Action Orbs -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:gravity="center_vertical"
                         android:orientation="horizontal">
 
-                        <TextView
+                        <com.alpaca.bot.ShimmerIgnitionButton
                             android:id="@+id/btnStartStop"
                             android:layout_width="0dp"
-                            android:layout_height="54dp"
-                            android:layout_marginEnd="10dp"
-                            android:layout_weight="1.55"
-                            android:background="@drawable/bg_btn_start"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center"
-                            android:letterSpacing="0.04"
-                            android:text="▶  LAUNCH ENGINE"
-                            android:textColor="#04100C"
-                            android:textSize="14.5sp"
-                            android:textStyle="bold" />
+                            android:layout_height="56dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1.7" />
 
                         <TextView
                             android:id="@+id/btnFloat"
                             android:layout_width="0dp"
                             android:layout_height="54dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_float"
+                            android:layout_marginEnd="7dp"
+                            android:layout_weight="0.82"
+                            android:background="@drawable/bg_orb_action"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center"
-                            android:text="◎ Widget"
+                            android:text="◎ Float"
                             android:textColor="@color/text_primary"
-                            android:textSize="13sp"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnQuickFlip"
+                            android:layout_width="0dp"
+                            android:layout_height="54dp"
+                            android:layout_weight="0.82"
+                            android:background="@drawable/bg_orb_action"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="↻ 3D Map"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Bento 2-Tile Mode Selector -->
+                    <!-- 3D Touch-Tilt Bento Mode Selector -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:clipChildren="false"
+                        android:clipToPadding="false"
                         android:orientation="horizontal">
 
                         <LinearLayout
@@ -396,7 +483,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="4-Wave NEON C++17"
+                                android:text="Zero-SOS Sync + 4W"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="11sp" />
                         </LinearLayout>
@@ -430,60 +517,6 @@
                                 android:textColor="@color/text_muted"
                                 android:textSize="11sp" />
                         </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Quick 3D Live Map Jump Card -->
-                    <LinearLayout
-                        android:id="@+id/cardOpenLiveMap"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:background="@drawable/bg_glass_card_3d"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingStart="14dp"
-                        android:paddingTop="11dp"
-                        android:paddingEnd="14dp"
-                        android:paddingBottom="11dp">
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="◈ LIVE 3D BOARD REPLICA"
-                                android:textColor="@color/accent_indigo"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvMapShortcutSub"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="Watch every 3D tile, layer &amp; tray burst live in-app"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11.5sp" />
-                        </LinearLayout>
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_chip_indigo"
-                            android:paddingStart="10dp"
-                            android:paddingTop="5dp"
-                            android:paddingEnd="10dp"
-                            android:paddingBottom="5dp"
-                            android:text="Open 3D ›"
-                            android:textColor="@color/accent_indigo"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <!-- One-Time Solo Auto-Setup Banner (ONLY shown when Solo UID & Secret are empty) -->
@@ -668,7 +701,7 @@
                             android:ellipsize="end"
                             android:fontFamily="monospace"
                             android:maxLines="1"
-                            android:text="Ready. Tap Launch Engine or Preview 3D."
+                            android:text="Ready. Tap Engage Engine or Flip 3D."
                             android:textColor="@color/text_secondary"
                             android:textSize="11.5sp" />
 
@@ -676,7 +709,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
-                            android:text="Open ›"
+                            android:text="Feed ›"
                             android:textColor="@color/accent_indigo"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -685,7 +718,7 @@
             </androidx.core.widget.NestedScrollView>
 
             <!-- ============================================================= -->
-            <!-- TAB 2: LIVE 3D CRAZY ALPACA MAP REPLICA                       -->
+            <!-- TAB 2: FULL-SCREEN 1:1 3D CRAZY ALPACA ARENA                  -->
             <!-- ============================================================= -->
             <LinearLayout
                 android:id="@+id/panelMap"
@@ -698,126 +731,135 @@
                 android:paddingBottom="6dp"
                 android:visibility="gone">
 
-                <!-- Top Live Map Telemetry & Controls Bar -->
+                <!-- Top Live 3D Arena Controls Bar -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="10dp"
+                    android:orientation="vertical"
+                    android:paddingStart="11dp"
                     android:paddingTop="8dp"
-                    android:paddingEnd="10dp"
+                    android:paddingEnd="11dp"
                     android:paddingBottom="8dp">
 
                     <LinearLayout
-                        android:layout_width="0dp"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:id="@+id/tvMapStagePill"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:background="@drawable/bg_chip_indigo"
-                                android:paddingStart="7dp"
-                                android:paddingTop="1.5dp"
-                                android:paddingEnd="7dp"
-                                android:paddingBottom="1.5dp"
-                                android:text="STANDBY"
-                                android:textColor="@color/accent_indigo"
-                                android:textSize="9.5sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvMapTimer"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:fontFamily="monospace"
-                                android:text="0/0"
-                                android:textColor="@color/text_primary"
-                                android:textSize="11.5sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
                         <TextView
-                            android:id="@+id/tvMapInspectInfo"
-                            android:layout_width="match_parent"
+                            android:id="@+id/tvMapStagePill"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="Tap any 3D tile to inspect layers below"
+                            android:background="@drawable/bg_chip_indigo"
+                            android:paddingStart="7dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="7dp"
+                            android:paddingBottom="2dp"
+                            android:text="STANDBY"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvMapTimer"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="7dp"
+                            android:layout_weight="1"
+                            android:fontFamily="monospace"
+                            android:text="0/0"
+                            android:textColor="@color/text_primary"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMapStyle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_chip_emerald"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3.5dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3.5dp"
+                            android:text="Ivory"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMap3D"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_chip_emerald"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3.5dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3.5dp"
+                            android:text="3D ✓"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMapXRay"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_subcard"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3.5dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3.5dp"
+                            android:text="X-Ray"
                             android:textColor="@color/text_secondary"
-                            android:textSize="10.5sp" />
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMapDemo"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_chip_indigo"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3.5dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3.5dp"
+                            android:text="▶ Preview"
+                            android:textColor="@color/accent_indigo"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <TextView
-                        android:id="@+id/btnMap3D"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/tvMapInspectInfo"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="5dp"
-                        android:background="@drawable/bg_chip_emerald"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:paddingStart="8dp"
-                        android:paddingTop="4dp"
-                        android:paddingEnd="8dp"
-                        android:paddingBottom="4dp"
-                        android:text="3D ✓"
-                        android:textColor="@color/accent_cyan"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnMapXRay"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="5dp"
-                        android:background="@drawable/bg_subcard"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:paddingStart="8dp"
-                        android:paddingTop="4dp"
-                        android:paddingEnd="8dp"
-                        android:paddingBottom="4dp"
-                        android:text="X-Ray"
+                        android:layout_marginTop="4dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="1:1 Official Pattern • Tap any 3D tile to peek buried layers"
                         android:textColor="@color/text_secondary"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnMapDemo"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="5dp"
-                        android:background="@drawable/bg_chip_indigo"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:paddingStart="8dp"
-                        android:paddingTop="4dp"
-                        android:paddingEnd="8dp"
-                        android:paddingBottom="4dp"
-                        android:text="▶ Preview"
-                        android:textColor="@color/accent_indigo"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
+                        android:textSize="10.5sp" />
                 </LinearLayout>
 
-                <!-- Full 3D Extruded Crazy Alpaca Map + 6-Slot Tray -->
+                <!-- Full-Height 1:1 3D Extruded Crazy Alpaca Board + 5-Diamond Bar + 7-Slot Tray -->
                 <com.alpaca.bot.LiveBoard3DView
                     android:id="@+id/liveBoard3D"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="7dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_glass_card_3d" />
             </LinearLayout>
@@ -1127,7 +1169,7 @@
             </androidx.core.widget.NestedScrollView>
 
             <!-- ============================================================= -->
-            <!-- TAB 4: FULL-HEIGHT LIVE TERMINAL LOGS                         -->
+            <!-- TAB 4: FULL-HEIGHT LIVE TERMINAL FEED                         -->
             <!-- ============================================================= -->
             <LinearLayout
                 android:id="@+id/panelFeed"
@@ -1223,14 +1265,14 @@
                         android:fontFamily="monospace"
                         android:lineSpacingExtra="6dp"
                         android:paddingBottom="16dp"
-                        android:text="Ready. Tap Launch Engine or open Live 3D Map."
+                        android:text="Ready. Tap Engage Engine or open 3D Arena."
                         android:textColor="#D9E2EC"
                         android:textSize="12.5sp" />
                 </androidx.core.widget.NestedScrollView>
             </LinearLayout>
         </FrameLayout>
 
-        <!-- Floating 4-Tab Capsule Bottom Navigation Bar (Auto-hides while keyboard is open!) -->
+        <!-- Sliding Neon Rail Capsule Bottom Navigation Dock (Auto-hides while keyboard is open!) -->
         <LinearLayout
             android:id="@+id/navBarContainer"
             android:layout_width="match_parent"
@@ -1240,67 +1282,79 @@
             android:paddingEnd="12dp"
             android:paddingBottom="10dp">
 
-            <LinearLayout
+            <FrameLayout
+                android:id="@+id/navRailFrame"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:background="@drawable/bg_nav_bar"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
                 android:padding="4dp">
 
-                <TextView
-                    android:id="@+id/navCockpit"
-                    android:layout_width="0dp"
+                <!-- Smooth Sliding Glowing Active Rail Indicator -->
+                <View
+                    android:id="@+id/navActivePill"
+                    android:layout_width="82dp"
                     android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_nav_item_active"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="⚡ Control"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    android:background="@drawable/bg_nav_item_active" />
 
-                <TextView
-                    android:id="@+id/navMap"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="◈ 3D Map"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/navSquad"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="❖ Vault"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/navCockpit"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="⚡ Deck"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/navFeed"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="⌘ Logs"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/navMap"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="◈ Arena"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/navSquad"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="❖ Vault"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/navFeed"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="⌘ Feed"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -1362,12 +1416,12 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Layer 3: Full-Screen 3D Completion Celebration Overlay -->
+    <!-- Layer 3: Full-Screen 3D Flip Victory Celebration Overlay -->
     <FrameLayout
         android:id="@+id/victoryOverlayRoot"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#B803060B"
+        android:background="#BF03060B"
         android:clickable="true"
         android:elevation="24dp"
         android:focusable="true"

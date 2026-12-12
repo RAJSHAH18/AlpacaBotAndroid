@@ -371,6 +371,8 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         @Volatile var planProfile: String = ""
         val uiRemByType = ConcurrentHashMap<Int, Int>()
         val uiBlockTypeById = ConcurrentHashMap<String, Int>()
+        val liveTrayLock = Any()
+        val liveTrayTypes = ArrayList<Int>(8)
 
         val planReadyEvent = CompletableDeferred<Boolean>()
         val prefixDoneEvent = CompletableDeferred<Boolean>()
@@ -412,6 +414,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             planProfile = ""
             uiRemByType.clear()
             uiBlockTypeById.clear()
+            synchronized(liveTrayLock) { liveTrayTypes.clear() }
             for (b in blocks) {
                 uiBlockTypeById[b.id] = b.type
                 uiRemByType[b.type] = (uiRemByType[b.type] ?: 0) + 1
@@ -419,11 +422,42 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             LiveBoardBus.loadBoard(stageBadge, stageTitle, blocks)
         }
 
+        fun wouldOverflowTray(blockId: String): Boolean {
+            val t = uiBlockTypeById[blockId] ?: return false
+            synchronized(liveTrayLock) {
+                if (liveTrayTypes.size < 6) return false
+                var same = 0
+                for (x in liveTrayTypes) if (x == t) same++
+                return same < 2
+            }
+        }
+
+        fun syncLiveTrayFromServer(handTypes: List<Int>?) {
+            if (handTypes == null) return
+            synchronized(liveTrayLock) {
+                liveTrayTypes.clear()
+                for (t in handTypes.take(7)) liveTrayTypes.add(t)
+            }
+        }
+
         fun recordUiTouch(blockId: String, skipLiveBus: Boolean = false) {
             val t = uiBlockTypeById.remove(blockId)
             if (t != null) {
                 val cur = uiRemByType[t] ?: 0
                 if (cur > 0) uiRemByType[t] = cur - 1
+                synchronized(liveTrayLock) {
+                    var same = 0
+                    for (x in liveTrayTypes) if (x == t) same++
+                    if (same >= 2) {
+                        var rem2 = 2
+                        val it = liveTrayTypes.iterator()
+                        while (it.hasNext() && rem2 > 0) {
+                            if (it.next() == t) { it.remove(); rem2-- }
+                        }
+                    } else if (liveTrayTypes.size < 7) {
+                        liveTrayTypes.add(t)
+                    }
+                }
             }
             uiCleared = (uiCleared + 1).coerceAtMost(uiTotal)
             if (!skipLiveBus) LiveBoardBus.onTileTouched(blockId)
@@ -434,6 +468,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             if (cnt > 0) {
                 uiCleared = (uiCleared + cnt).coerceAtMost(uiTotal)
             }
+            synchronized(liveTrayLock) { liveTrayTypes.clear() }
             LiveBoardBus.onHotTime(elimType)
         }
     }
@@ -538,16 +573,17 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         val liveIds = HashSet<String>(liveBlocks.size * 2)
         for (b in liveBlocks) liveIds.add(b.id)
 
-        // Snap 3D Map + 7-Slot Hand Tray directly to WePlay's exact live server state!
+        val liveHand = extractHandTypes(payload)
+        // Snap 3D Map + 7-Slot Hand Tray + Zero-SOS Local Tray Guard directly to WePlay's live server state!
         if (trackProgress) {
             if (LiveBoardBus.snapshot.value.totalCount == 0 && liveBlocks.isNotEmpty()) {
                 LiveBoardBus.loadBoard(mCtx.uiStageBadge, mCtx.uiStageTitle, liveBlocks)
             }
-            val liveHand = extractHandTypes(payload)
+            mCtx.syncLiveTrayFromServer(liveHand)
             LiveBoardBus.syncFromServer(liveIds, liveHand)
         }
 
-        // Advance strictly past leading Touch commands already absent from live server pile_blocks
+        // Advance strictly past leading Touch/HotTime commands already completed on WePlay server
         var skip = 0
         while (skip < remaining.size) {
             val head = remaining[skip]
@@ -557,11 +593,30 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     publishBlockProgress(mCtx)
                 }
                 skip++
+            } else if (head is ActionCmd.HotTime && liveBlocks.none { it.type == head.blockType } && (liveHand == null || liveHand.isEmpty())) {
+                if (trackProgress) {
+                    mCtx.recordUiHotTime(head.blockType)
+                    publishBlockProgress(mCtx)
+                }
+                skip++
             } else {
                 break
             }
         }
-        val out = if (skip > 0) remaining.subList(skip, remaining.size) else remaining
+        var out = if (skip > 0) remaining.subList(skip, remaining.size) else remaining
+
+        // ZERO-SOS SAFETY CHECK: If server tray is at 6/7 and next Touch won't complete a triplet,
+        // NEVER send a 7th tile (which triggers instant SOS)! Re-solve from live server state or halt safely!
+        if (trackProgress && liveHand != null && liveHand.size >= 6 && out.isNotEmpty()) {
+            val nextHead = out[0]
+            if (nextHead is ActionCmd.Touch) {
+                val nextType = liveBlocks.firstOrNull { it.id == nextHead.blockId }?.type ?: -1
+                if (nextType > 0 && liveHand.count { it == nextType } < 2) {
+                    BotLogBus.log("Zero-SOS Shield: Server tray at ${liveHand.size}/7 — halting unsafe move to prevent SOS ✓")
+                    return emptyList<ActionCmd>() to true
+                }
+            }
+        }
         if (skip > 0 && trackProgress) {
             BotLogBus.log("CMD_SYNC Reconciled ✓ (skipped $skip already-cleared tile(s), ${out.size} left)")
         }
@@ -1382,8 +1437,37 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         } else {
             BotLogBus.log("Stage 2 Planned: PARTIAL (${res.cleared}/${blocks.size} blocks) [${res.profileName} • $solveSec • B${res.avgBeam}]")
         }
-        val allCmds = ArrayList<ActionCmd>(res.moves.size)
-        for (mv in res.moves) {
+        // Trim any trailing partial moves that leave 6 dead tiles in tray (Zero-SOS Solo Guarantee!)
+        val effectiveMoves = if (isFull) {
+            res.moves
+        } else {
+            val simTray = ArrayList<Int>(8)
+            var lastSafeIdx = 0
+            for (idx in res.moves.indices) {
+                val mv = res.moves[idx]
+                if (mv.cmd == 150 && mv.value in blocks.indices) {
+                    val t = blocks[mv.value].type
+                    var same = 0
+                    for (x in simTray) if (x == t) same++
+                    if (same >= 2) {
+                        var rem2 = 2
+                        val it = simTray.iterator()
+                        while (it.hasNext() && rem2 > 0) {
+                            if (it.next() == t) { it.remove(); rem2-- }
+                        }
+                    } else {
+                        simTray.add(t)
+                    }
+                } else if (mv.cmd == 21) {
+                    simTray.clear()
+                }
+                if (simTray.size <= 5) lastSafeIdx = idx + 1
+            }
+            if (lastSafeIdx > 0 && lastSafeIdx < res.moves.size) res.moves.subList(0, lastSafeIdx) else res.moves
+        }
+
+        val allCmds = ArrayList<ActionCmd>(effectiveMoves.size)
+        for (mv in effectiveMoves) {
             when (mv.cmd) {
                 150 -> if (mv.value in blocks.indices) allCmds.add(ActionCmd.Touch(blocks[mv.value].id, sess.cred.uid))
                 21 -> allCmds.add(ActionCmd.HotTime(mv.value, sess.cred.uid, mv.htFallbacks))
@@ -3067,6 +3151,14 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             when (cmdItem) {
                 is ActionCmd.HoldFinal153 -> continue
                 is ActionCmd.Touch -> {
+                    // HARD ZERO-SOS PRE-FLIGHT GUARD: NEVER send a 7th unmatched tile!
+                    if (trackProgress && mCtx.wouldOverflowTray(cmdItem.blockId)) {
+                        BotLogBus.log("Zero-SOS Shield: Blocked 7th unmatched tile — syncing server state ✓")
+                        val (syncedNow, aliveNow) = reconcileRemainingWithServerSync(ws, mCtx, sequence.subList(i, sequence.size), trackProgress = true)
+                        if (!aliveNow || syncedNow.isEmpty() || (syncedNow[0] is ActionCmd.Touch && mCtx.wouldOverflowTray((syncedNow[0] as ActionCmd.Touch).blockId))) {
+                            return BurstOutcome.Completed
+                        }
+                    }
                     // Exact new.py / three2.py send-to-send 58ms pacing (RTT overlaps with 58ms interval!)
                     if (lastTouchSendMs > 0.0) {
                         val gap = paceMs - (NtpClock.trueUtcMs() - lastTouchSendMs)
@@ -3135,11 +3227,12 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     }
                 }
                 is ActionCmd.HotTime -> {
-                    delay(60L)
+                    delay(70L)
                     val tryTypes = (listOf(cmdItem.blockType) + cmdItem.fallbacks).distinct()
                     var acceptedType = -1
                     for ((tIdx, htType) in tryTypes.withIndex()) {
-                        val triesPerType = if (tIdx == 0) 3 else 2
+                        // Give planned blockType 6 retries (~510ms) so server animation lag NEVER triggers wrong fallback!
+                        val triesPerType = if (tIdx == 0) 6 else 2
                         for (rep in 0 until triesPerType) {
                             val p = JSONObject()
                                 .put("block_type", htType)
@@ -3150,7 +3243,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                                 acceptedType = htType
                                 break
                             }
-                            delay(95L)
+                            delay(85L)
                         }
                         if (acceptedType >= 0) break
                     }
@@ -3161,6 +3254,53 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         }
                         if (updateCursor) {
                             advanceCheckpointCursor(i + 1, mCtx.uiCleared)
+                        }
+                        // CRITICAL ZERO-SOS GUARD: If fallback HotTime type fired instead of planned type in Solo,
+                        // re-solve live board immediately via CMD_SYNC so stale moves NEVER cause Tray Full (SOS)!
+                        if (trackProgress && acceptedType != cmdItem.blockType && mCtx.soloS2Started && i + 1 < sequence.size) {
+                            BotLogBus.log("Hot Time used fallback type $acceptedType — re-solving live board to prevent SOS...")
+                            delay(140L)
+                            val syncResp = ws.sendSync(ws.rid, 2200L)
+                            if (syncResp != null && syncResp.optInt("code", -1) == 200) {
+                                val pay = extractPayloadObject(syncResp)
+                                val liveB = BoardGraph.extractBlocks(pay, ws.cred.uid)
+                                val liveH = extractHandTypes(pay)
+                                mCtx.syncLiveTrayFromServer(liveH)
+                                if (liveB.isNotEmpty()) {
+                                    val liveIdSet = HashSet<String>(liveB.size * 2)
+                                    for (b in liveB) liveIdSet.add(b.id)
+                                    LiveBoardBus.syncFromServer(liveIdSet, liveH)
+                                    val reRes = withContext(Dispatchers.Default) {
+                                        NativeSolver.solveMode0(
+                                            blocks = liveB,
+                                            allowHT = true,
+                                            allowWH = false,
+                                            timeoutMs = 2400,
+                                            beamMultPct = 100,
+                                            waveCount = 2,
+                                            maxThreads = cfg.maxThreads
+                                        )
+                                    }
+                                    if (reRes != null && reRes.moves.isNotEmpty()) {
+                                        val freshCmds = ArrayList<ActionCmd>(reRes.moves.size)
+                                        for (mv in reRes.moves) {
+                                            when (mv.cmd) {
+                                                150 -> if (mv.value in liveB.indices) freshCmds.add(ActionCmd.Touch(liveB[mv.value].id, ws.cred.uid))
+                                                21 -> freshCmds.add(ActionCmd.HotTime(mv.value, ws.cred.uid, mv.htFallbacks))
+                                            }
+                                        }
+                                        val isReFull = reRes.cleared >= liveB.size && reRes.effTrayLen <= 6
+                                        if (isReFull && freshCmds.size > 1 && freshCmds.last() is ActionCmd.Touch) {
+                                            mCtx.heldSeq = listOf(freshCmds.removeAt(freshCmds.lastIndex))
+                                        } else {
+                                            mCtx.heldSeq = null
+                                        }
+                                        BotLogBus.log("Re-solved live board ✓ (${reRes.cleared}/${liveB.size} tiles)")
+                                        return fireBurstAndTrack(ws, freshCmds, mCtx, isPreset = false, trackProgress = true, updateCursor = updateCursor)
+                                    }
+                                }
+                            }
+                            return BurstOutcome.Completed
                         }
                     } else if (acceptedType < 0) {
                         // STRICT ZERO-SOS NO-SKIP: never keep touching tiles if Hot Time didn't fire!
@@ -3221,7 +3361,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     }
                     return true
                 }
-                if (hadTimeout && sc == 500) return true
+                if (hadTimeout && sc == 500) return false // Let CMD_SYNC verify server state (Zero-SOS!)
             } else {
                 hadTimeout = true
                 timeoutStreak++
@@ -3419,6 +3559,13 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 activeWs.cancelPending(propPid)
 
                 val hCode = hResp?.optInt("code", -1) ?: if (heldPid != null && activeWs.lateAckPids.contains(heldPid)) 200 else -1
+                if (usePreHeld && hCode == 200 && hSeq != null) {
+                    val f0 = hSeq[0]
+                    if (f0 is ActionCmd.Touch) {
+                        mCtx.recordUiTouch(f0.blockId)
+                        publishBlockProgress(mCtx)
+                    }
+                }
                 if (usePreHeld && hCode != 200 && hSeq != null) {
                     val rRetry = fireBurstAndTrack(activeWs, hSeq, mCtx, isPreset = false, trackProgress = false)
                     if (rRetry is BurstOutcome.Dropped) {

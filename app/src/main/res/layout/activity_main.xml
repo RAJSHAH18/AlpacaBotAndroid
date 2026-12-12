@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.3 3D"
+                        android:text="APEX 5.4 3D"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -914,7 +914,7 @@
                         android:layout_marginTop="5dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="Tap any tile for Layer/Row/3-Layer Peek or top chip for Type Hint"
+                        android:text="Tap any tile to see what's hidden behind it (1st → 2nd → 3rd)"
                         android:textColor="@color/text_secondary"
                         android:textSize="10.5sp" />
                 </LinearLayout>

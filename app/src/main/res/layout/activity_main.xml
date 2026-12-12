@@ -65,7 +65,7 @@
                         android:paddingTop="1.5dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="1.5dp"
-                        android:text="APEX 5.1 3D"
+                        android:text="APEX 5.2 3D"
                         android:textColor="@color/accent_cyan"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -775,19 +775,36 @@
                             android:textStyle="bold" />
 
                         <TextView
-                            android:id="@+id/btnMapStyle"
+                            android:id="@+id/btnMapIds"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_chip_emerald"
                             android:clickable="true"
                             android:focusable="true"
-                            android:paddingStart="8dp"
+                            android:paddingStart="7dp"
                             android:paddingTop="3.5dp"
-                            android:paddingEnd="8dp"
+                            android:paddingEnd="7dp"
+                            android:paddingBottom="3.5dp"
+                            android:text="IDs ✓"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMapStyle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_chip_emerald"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="7dp"
+                            android:paddingTop="3.5dp"
+                            android:paddingEnd="7dp"
                             android:paddingBottom="3.5dp"
                             android:text="Ivory"
                             android:textColor="@color/accent_cyan"
-                            android:textSize="10sp"
+                            android:textSize="9.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -849,7 +866,7 @@
                         android:layout_marginTop="4dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="1:1 Official Pattern • Tap any 3D tile to peek buried layers"
+                        android:text="1:1 Official Pattern • Tap upper face of any tile for 3-Layer Stack Peek"
                         android:textColor="@color/text_secondary"
                         android:textSize="10.5sp" />
                 </LinearLayout>

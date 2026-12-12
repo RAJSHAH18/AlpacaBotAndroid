@@ -33,7 +33,7 @@ class HologramCore3DView @JvmOverloads constructor(
 
     private var stageBadge: String = "READY"
     private var headlineText: String = "STANDBY"
-    private var subText: String = "APEX 5.1 3D CORE"
+    private var subText: String = "APEX 5.2 3D CORE"
     private var planTag: String = ""
     private var timerTag: String = ""
     private var targetPercent: Float = 0f
@@ -133,7 +133,7 @@ class HologramCore3DView @JvmOverloads constructor(
             "FINISHING" -> "HOLDING 45.22s"
             "COMPLETE" -> "MATCH COMPLETE"
             "WAITING" -> "SCANNING ROOM"
-            else -> "APEX 5.1 3D CORE"
+            else -> "APEX 5.2 3D CORE"
         }
 
         planTag = if (planStatus.isNotEmpty() && total > 0) {
@@ -166,7 +166,7 @@ class HologramCore3DView @JvmOverloads constructor(
     }
 
     private fun syncAnimLoop() {
-        val shouldAnimate = isWindowVis && visibility == VISIBLE
+        val shouldAnimate = isShown && isWindowVis && visibility == VISIBLE
         if (shouldAnimate) {
             if (spinAnim?.isRunning == true) return
             spinAnim = ValueAnimator.ofFloat(0f, 1f).apply {

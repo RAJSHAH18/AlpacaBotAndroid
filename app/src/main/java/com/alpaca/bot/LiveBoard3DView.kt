@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -17,12 +18,13 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 1:1 Crazy Alpaca 3D Board Replica built directly from WePlay's PileArea & Constant specs:
- * - Exact orientation: block.row = Horizontal X (16 units), block.col = Vertical Y (20 units)
+ * 1:1 Crazy Alpaca 3D Board Replica (APEX 5.2):
+ * - Exact WePlay PileArea orientation: block.row = Horizontal X (16u), block.col = Vertical Y (20u)
  * - Exact portrait 80:90 tile aspect ratio with authentic 3D extruded Mahjong tile depth
- * - All 16 official Constant.BlockType icons (Diamond..Shashlik)
- * - 7-Slot Hand Tray with Slot-7 SOS Danger alert + 5-Diamond Hot Time Charge Bar
- * - ZERO heap allocations in onDraw(); strictly pauses when hidden/backgrounded.
+ * - Custom vector artwork matching real WePlay visuals (Cotton Wool T2, Green Plant T6, Pea Pod T8, White Ball T11)
+ * - Toggleable T# server-ID badges so you can verify exact block types 1:1
+ * - Interactive ZERO-PAUSE On-Map 3-Layer Deep Stack Peek Overlay (highlights L-1 Cyan, L-2 Amber, L-3 Violet + Glass Callout!)
+ * - ZERO heap allocations inside onDraw(); strictly pauses when hidden/off-tab.
  */
 class LiveBoard3DView @JvmOverloads constructor(
     context: Context,
@@ -77,36 +79,55 @@ class LiveBoard3DView @JvmOverloads constructor(
         set(value) {
             field = value
             computeTransform()
-            invalidate()
+            if (isShown && isWindowVis) invalidate()
         }
 
     var is3DDepthEnabled: Boolean = true
         set(value) {
             field = value
             computeTransform()
-            invalidate()
+            if (isShown && isWindowVis) invalidate()
         }
 
     var isXRayEnabled: Boolean = false
         set(value) {
             field = value
-            invalidate()
+            if (isShown && isWindowVis) invalidate()
         }
 
     var isClassicIvoryStyle: Boolean = true
         set(value) {
             field = value
-            invalidate()
+            if (isShown && isWindowVis) invalidate()
+        }
+
+    var showTypeIds: Boolean = true
+        set(value) {
+            field = value
+            if (isShown && isWindowVis) invalidate()
         }
 
     var onTileInspected: ((String) -> Unit)? = null
 
+    // On-Map 3-Layer Stack Peek State (pre-allocated, updated without pausing live board!)
     private var inspectedIdx: Int = -1
+    private val depthTagByIdx = IntArray(360)   // 0=none, 1=L-1 direct, 2=L-2 next, 3=L-3 deep
+    private val layer1List = IntArray(12)
+    private var layer1Count = 0
+    private val layer2List = IntArray(12)
+    private var layer2Count = 0
+    private val layer3List = IntArray(12)
+    private var layer3Count = 0
+    private var totalBuriedInStack = 0
+    private val bfsVisited = BooleanArray(360)
+    private val bfsQIdx = IntArray(360)
+    private val bfsQDepth = IntArray(360)
+
     private var isWindowVis: Boolean = true
     private var frameAnim: ValueAnimator? = null
     private var lastTickMs: Long = 0L
 
-    // Exact WePlay PileArea board-to-screen transform (row -> X, col -> Y, tile ratio 80:90!)
+    // Exact WePlay PileArea board-to-screen transform (row -> X, col -> Y, tile ratio 80:90)
     private var minRowX = 0f
     private var minColY = 0f
     private var unitPxX = 1f
@@ -121,7 +142,7 @@ class LiveBoard3DView @JvmOverloads constructor(
     private var traySlotW = 32f
     private var trayStartX = 0f
 
-    // Pre-allocated animation pools (ZERO GC inside onDraw!)
+    // Pre-allocated animation & drawing objects (ZERO GC inside onDraw!)
     private val flyers = Array(10) { FlyingTile() }
     private val sparks = Array(60) { Spark() }
     private val waves = Array(4) { Shockwave() }
@@ -134,6 +155,10 @@ class LiveBoard3DView @JvmOverloads constructor(
     private val rectTray = RectF()
     private val rectHtBar = RectF()
     private val rectPea = RectF()
+    private val rectCallout = RectF()
+    private val rectCloseBtn = RectF()
+    private val rectMiniPill = RectF()
+    private val leafPath = Path()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -145,6 +170,14 @@ class LiveBoard3DView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
+    private val calloutTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val calloutSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
     private val emptyTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E6EEF8")
         textAlign = Paint.Align.CENTER
@@ -155,20 +188,20 @@ class LiveBoard3DView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
     }
 
-    // 100% Exact Official Crazy Alpaca c.txt Constant.BlockType (1..16)!
+    // 100% Exact Official Crazy Alpaca c_2.txt Constant.BlockType (1..16)
     private val typeNames = arrayOf(
         "Unknown",  // 0
         "Diamond",  // 1
-        "Wool",     // 2
+        "Cotton",   // 2 (Wool/Cotton)
         "Milk",     // 3
         "Plate",    // 4
         "Maize",    // 5
-        "Tree",     // 6
+        "Plant",    // 6 (Tree/Plant)
         "Cheese",   // 7
         "Pea",      // 8
         "Carrot",   // 9
         "Scarf",    // 10
-        "Ball",     // 11
+        "Ball",     // 11 (White Ball)
         "Cap",      // 12
         "Fork",     // 13
         "Cake",     // 14
@@ -176,20 +209,20 @@ class LiveBoard3DView @JvmOverloads constructor(
         "Shashlik"  // 16
     )
 
-    // Exact Icons matching Constant.BlockypeName (Type 8 "Pea" uses custom crisp Canvas Pea Pod vector!)
+    // Custom Canvas vectors for T2 (Cotton), T6 (Plant), T8 (Pea), T11 (White Ball); emojis for others
     private val typeGlyphs = arrayOf(
         "?",  // 0
         "💎", // 1 Diamond
-        "🧶", // 2 Wool
+        "",   // 2 Cotton/Wool (custom fluffy white cotton cloud vector!)
         "🥛", // 3 Milk
         "🍽️", // 4 Plate
         "🌽", // 5 Maize
-        "🌲", // 6 Tree
+        "",   // 6 Plant/Tree (custom green sprout plant vector!)
         "🧀", // 7 Cheese
-        "",   // 8 Pea (rendered via custom crisp Canvas green pea pod!)
+        "",   // 8 Pea (custom emerald 3-pea pod vector!)
         "🥕", // 9 Carrot
         "🧣", // 10 Scarf
-        "⚽", // 11 Ball
+        "",   // 11 White Ball (custom pearlescent white ball vector!)
         "🧢", // 12 Cap
         "🍴", // 13 Fork
         "🍰", // 14 Cake
@@ -197,30 +230,29 @@ class LiveBoard3DView @JvmOverloads constructor(
         "🍢"  // 16 Shashlik
     )
 
-    // Cyber Neon Style Colors (when user toggles Neon mode)
     private val neonFace = intArrayOf(
         Color.parseColor("#1D2A3A"),
-        Color.parseColor("#0A3654"), // 1 Diamond
-        Color.parseColor("#3E1B37"), // 2 Wool
-        Color.parseColor("#18334A"), // 3 Milk
-        Color.parseColor("#243347"), // 4 Plate
-        Color.parseColor("#3E3211"), // 5 Maize
-        Color.parseColor("#113A28"), // 6 Tree
-        Color.parseColor("#443010"), // 7 Cheese
-        Color.parseColor("#163D22"), // 8 Pea
-        Color.parseColor("#452310"), // 9 Carrot
-        Color.parseColor("#451822"), // 10 Scarf
-        Color.parseColor("#1E2C42"), // 11 Ball
-        Color.parseColor("#142C4C"), // 12 Cap
-        Color.parseColor("#2A2F3D"), // 13 Fork
-        Color.parseColor("#461C34"), // 14 Cake
-        Color.parseColor("#2D2A3F"), // 15 Lamb
-        Color.parseColor("#421D16")  // 16 Shashlik
+        Color.parseColor("#0A3654"),
+        Color.parseColor("#2A3346"),
+        Color.parseColor("#18334A"),
+        Color.parseColor("#243347"),
+        Color.parseColor("#3E3211"),
+        Color.parseColor("#113A28"),
+        Color.parseColor("#443010"),
+        Color.parseColor("#163D22"),
+        Color.parseColor("#452310"),
+        Color.parseColor("#451822"),
+        Color.parseColor("#1E2C42"),
+        Color.parseColor("#142C4C"),
+        Color.parseColor("#2A2F3D"),
+        Color.parseColor("#461C34"),
+        Color.parseColor("#2D2A3F"),
+        Color.parseColor("#421D16")
     )
     private val neonSide = intArrayOf(
         Color.parseColor("#0D1520"),
         Color.parseColor("#041C2E"),
-        Color.parseColor("#240C1F"),
+        Color.parseColor("#161D2A"),
         Color.parseColor("#0B1C2B"),
         Color.parseColor("#121B28"),
         Color.parseColor("#241C07"),
@@ -238,22 +270,22 @@ class LiveBoard3DView @JvmOverloads constructor(
     )
     private val accentRims = intArrayOf(
         Color.parseColor("#64748B"),
-        Color.parseColor("#00E5FF"), // 1 Diamond
-        Color.parseColor("#F472B6"), // 2 Wool
-        Color.parseColor("#38BDF8"), // 3 Milk
-        Color.parseColor("#94A3B8"), // 4 Plate
-        Color.parseColor("#FACC15"), // 5 Maize
-        Color.parseColor("#34D399"), // 6 Tree
-        Color.parseColor("#FBBF24"), // 7 Cheese
-        Color.parseColor("#4ADE80"), // 8 Pea
-        Color.parseColor("#FB923C"), // 9 Carrot
-        Color.parseColor("#FB7185"), // 10 Scarf
-        Color.parseColor("#E2E8F0"), // 11 Ball
-        Color.parseColor("#60A5FA"), // 12 Cap
-        Color.parseColor("#CBD5E1"), // 13 Fork
-        Color.parseColor("#F9A8D4"), // 14 Cake
-        Color.parseColor("#C4B5FD"), // 15 Lamb
-        Color.parseColor("#F87171")  // 16 Shashlik
+        Color.parseColor("#00E5FF"),
+        Color.parseColor("#E2E8F0"),
+        Color.parseColor("#38BDF8"),
+        Color.parseColor("#94A3B8"),
+        Color.parseColor("#FACC15"),
+        Color.parseColor("#34D399"),
+        Color.parseColor("#FBBF24"),
+        Color.parseColor("#4ADE80"),
+        Color.parseColor("#FB923C"),
+        Color.parseColor("#FB7185"),
+        Color.parseColor("#F1F5F9"),
+        Color.parseColor("#60A5FA"),
+        Color.parseColor("#CBD5E1"),
+        Color.parseColor("#F9A8D4"),
+        Color.parseColor("#C4B5FD"),
+        Color.parseColor("#F87171")
     )
 
     private fun typeSlot(t: Int): Int = if (t in 1..16) t else (1 + ((t - 1).coerceAtLeast(0) % 16))
@@ -262,36 +294,133 @@ class LiveBoard3DView @JvmOverloads constructor(
         val boardChanged = (newSnap.blocks !== snap.blocks) || (newSnap.totalCount != snap.totalCount)
         snap = newSnap
         if (boardChanged) {
-            inspectedIdx = -1
+            clearInspection()
             lastProcessedFxSeq = 0L
             for (f in flyers) f.active = false
             for (s in sparks) s.active = false
             for (w in waves) w.active = false
             val n = newSnap.blocks.size
             sortedOrder = IntArray(n) { it }
-            // Exact 3D Painter's Order: lowest layer first, then top-to-bottom (col), left-to-right (row)
             val sorted = sortedOrder.sortedWith(
                 compareBy<Int>({ newSnap.blocks[it].layer }, { newSnap.blocks[it].col }, { newSnap.blocks[it].row })
             )
             for (i in sorted.indices) sortedOrder[i] = sorted[i]
             computeTransform()
+        } else if (inspectedIdx >= 0) {
+            // Live non-pausing refresh of the 3-layer stack while tiles clear underneath!
+            if (inspectedIdx in snap.removed.indices && snap.removed[inspectedIdx]) {
+                // Auto-promote peek to the first still-alive direct underneath tile, or dismiss cleanly
+                var promoted = -1
+                for (i in 0 until layer1Count) {
+                    val cIdx = layer1List[i]
+                    if (cIdx in snap.removed.indices && !snap.removed[cIdx]) {
+                        promoted = cIdx
+                        break
+                    }
+                }
+                if (promoted >= 0) {
+                    computeStackPeek(promoted)
+                } else {
+                    clearInspection()
+                }
+            } else {
+                computeStackPeek(inspectedIdx)
+            }
         }
 
         if (newSnap.version != lastLoadedVersion) {
             lastLoadedVersion = newSnap.version
-            for (ev in newSnap.recentFx) {
-                if (ev.seq <= lastProcessedFxSeq) continue
-                lastProcessedFxSeq = ev.seq
-                when (ev.kind) {
-                    1 -> spawnFlyer(ev.blockIdx, ev.tileType, ev.targetSlot)
-                    2 -> spawnTripletBurst(ev.targetSlot, ev.tileType)
-                    3 -> spawnHotTimeBlast()
+            if (isShown && isWindowVis) {
+                for (ev in newSnap.recentFx) {
+                    if (ev.seq <= lastProcessedFxSeq) continue
+                    lastProcessedFxSeq = ev.seq
+                    when (ev.kind) {
+                        1 -> spawnFlyer(ev.blockIdx, ev.tileType, ev.targetSlot)
+                        2 -> spawnTripletBurst(ev.targetSlot, ev.tileType)
+                        3 -> spawnHotTimeBlast()
+                    }
                 }
+            } else {
+                // Advance FX cursor silently off-tab so switching into Arena never replays stale explosions!
+                newSnap.recentFx.lastOrNull()?.let { lastProcessedFxSeq = it.seq }
             }
         }
 
         syncAnimLoop()
-        if (isWindowVis && visibility == VISIBLE) invalidate()
+        if (isShown && isWindowVis && visibility == VISIBLE) invalidate()
+    }
+
+    fun clearInspection() {
+        inspectedIdx = -1
+        layer1Count = 0
+        layer2Count = 0
+        layer3Count = 0
+        totalBuriedInStack = 0
+        depthTagByIdx.fill(0)
+        rectCloseBtn.setEmpty()
+    }
+
+    /**
+     * Instant zero-allocation 3-Layer downward BFS from the tapped tile through `coveredBy`.
+     * Runs live without pausing the board or solver!
+     */
+    private fun computeStackPeek(rootIdx: Int) {
+        val n = snap.blocks.size
+        if (rootIdx !in 0 until n || rootIdx >= depthTagByIdx.size) {
+            clearInspection()
+            return
+        }
+        inspectedIdx = rootIdx
+        depthTagByIdx.fill(0)
+        bfsVisited.fill(false)
+        layer1Count = 0
+        layer2Count = 0
+        layer3Count = 0
+        totalBuriedInStack = 0
+
+        var head = 0
+        var tail = 0
+        bfsVisited[rootIdx] = true
+        bfsQIdx[tail] = rootIdx
+        bfsQDepth[tail] = 0
+        tail++
+
+        while (head < tail) {
+            val cur = bfsQIdx[head]
+            val dep = bfsQDepth[head]
+            head++
+            val children = snap.coveredBy.getOrNull(cur) ?: continue
+            for (ch in children) {
+                if (ch !in 0 until n || ch >= bfsVisited.size) continue
+                if (ch in snap.removed.indices && snap.removed[ch]) continue
+                if (bfsVisited[ch]) continue
+                bfsVisited[ch] = true
+                val nextDep = dep + 1
+                totalBuriedInStack++
+                if (nextDep <= 3) {
+                    depthTagByIdx[ch] = nextDep
+                    when (nextDep) {
+                        1 -> if (layer1Count < layer1List.size) layer1List[layer1Count++] = ch
+                        2 -> if (layer2Count < layer2List.size) layer2List[layer2Count++] = ch
+                        3 -> if (layer3Count < layer3List.size) layer3List[layer3Count++] = ch
+                    }
+                }
+                if (tail < bfsQIdx.size) {
+                    bfsQIdx[tail] = ch
+                    bfsQDepth[tail] = nextDep
+                    tail++
+                }
+            }
+        }
+    }
+
+    private fun countLiveCovers(idx: Int): Int {
+        val cov = snap.covers.getOrNull(idx) ?: return 0
+        var cnt = 0
+        for (c in cov) {
+            if (c in snap.removed.indices && !snap.removed[c]) cnt++
+        }
+        return cnt
     }
 
     private fun computeTransform() {
@@ -302,7 +431,6 @@ class LiveBoard3DView @JvmOverloads constructor(
         val trayAreaH = if (isCompactStageMode) dp(52f) else dp(88f)
         trayTopY = h - trayAreaH
         val slotGap = if (isCompactStageMode) dp(3.5f) else dp(4.5f)
-        // Official 7-slot HandArea tray (c.txt HAND_AREA_INFO.maxWidthBlockNum = 7)
         traySlotW = ((w - dp(24f) - slotGap * 6f) / 7f).coerceIn(dp(26f), dp(46f))
         val totalTrayW = traySlotW * 7f + slotGap * 6f
         trayStartX = (w - totalTrayW) * 0.5f
@@ -310,7 +438,6 @@ class LiveBoard3DView @JvmOverloads constructor(
         val blocks = snap.blocks
         if (blocks.isEmpty()) return
 
-        // Exact WePlay PileArea orientation: row = Horizontal X (width 16), col = Vertical Y (height 20)!
         var minR = Float.MAX_VALUE
         var maxR = -Float.MAX_VALUE
         var minC = Float.MAX_VALUE
@@ -323,12 +450,11 @@ class LiveBoard3DView @JvmOverloads constructor(
             if (c < minC) minC = c
             if (c > maxC) maxC = c
         }
-        val twRow = snap.tileWRow.toFloat().coerceAtLeast(8f)   // 16
-        val thCol = snap.tileHCol.toFloat().coerceAtLeast(8f)   // 20
+        val twRow = snap.tileWRow.toFloat().coerceAtLeast(8f)
+        val thCol = snap.tileHCol.toFloat().coerceAtLeast(8f)
         minRowX = minR
         minColY = minC
 
-        // Exact WePlay visual aspect ratio: 80px wide per 16 row-units (5.0) vs 90px tall per 20 col-units (4.5)!
         val baseVisualW = ((maxR - minR) + twRow) * (80f / twRow)
         val baseVisualH = ((maxC - minC) + thCol) * (90f / thCol)
 
@@ -390,7 +516,6 @@ class LiveBoard3DView @JvmOverloads constructor(
         if (width <= 0) return
         val cx = traySlotCenterX(targetSlot)
         val cy = traySlotCenterY()
-        // c.txt Block.playRemoveBlock: Diamond uses blue burst, standard uses gold/yellow burst!
         val col = if (tileType == 1) Color.parseColor("#00E5FF") else Color.parseColor("#FFD166")
         spawnBurstAt(cx, cy, col, count = 18, speed = dp(4.2f))
         spawnShockwave(cx, cy, col, maxR = dp(60f))
@@ -446,7 +571,7 @@ class LiveBoard3DView @JvmOverloads constructor(
     }
 
     private fun syncAnimLoop() {
-        val shouldRun = isWindowVis && visibility == VISIBLE && hasActiveFx()
+        val shouldRun = isShown && isWindowVis && visibility == VISIBLE && hasActiveFx()
         if (shouldRun) {
             if (frameAnim?.isRunning == true) return
             lastTickMs = System.currentTimeMillis()
@@ -455,6 +580,10 @@ class LiveBoard3DView @JvmOverloads constructor(
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
                 addUpdateListener {
+                    if (!isShown || !isWindowVis) {
+                        stopAnimLoop()
+                        return@addUpdateListener
+                    }
                     stepParticles()
                     invalidate()
                     if (!hasActiveFx()) stopAnimLoop()
@@ -463,6 +592,14 @@ class LiveBoard3DView @JvmOverloads constructor(
             }
         } else {
             stopAnimLoop()
+        }
+    }
+
+    fun onVisibilityStateChanged() {
+        syncAnimLoop()
+        if (isShown && isWindowVis && visibility == VISIBLE) {
+            computeTransform()
+            invalidate()
         }
     }
 
@@ -504,7 +641,7 @@ class LiveBoard3DView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE) stopAnimLoop() else syncAnimLoop()
+        if (visibility != VISIBLE || !isShown) stopAnimLoop() else syncAnimLoop()
     }
 
     override fun onDetachedFromWindow() {
@@ -523,31 +660,97 @@ class LiveBoard3DView @JvmOverloads constructor(
     }
 
     private fun drawTileSymbol(canvas: Canvas, tSlot: Int, cx: Float, cy: Float, sizePx: Float, alpha: Int) {
-        if (tSlot == 8) {
-            // Crisp custom vector Green Pea Pod (3 bright peas inside emerald pod — renders on EVERY Android!)
-            val rx = sizePx * 0.36f
-            val ry = sizePx * 0.21f
-            canvas.save()
-            canvas.translate(cx, cy)
-            canvas.rotate(-26f)
-            rectPea.set(-rx, -ry, rx, ry)
-            fillPaint.color = Color.parseColor("#16A34A")
-            fillPaint.alpha = alpha
-            canvas.drawRoundRect(rectPea, ry, ry, fillPaint)
-            strokePaint.color = Color.parseColor("#14532D")
-            strokePaint.alpha = alpha
-            strokePaint.strokeWidth = dp(1.0f)
-            canvas.drawRoundRect(rectPea, ry, ry, strokePaint)
-            val peaR = ry * 0.56f
-            fillPaint.color = Color.parseColor("#86EFAC")
-            fillPaint.alpha = alpha
-            canvas.drawCircle(-rx * 0.48f, 0f, peaR, fillPaint)
-            canvas.drawCircle(0f, 0f, peaR, fillPaint)
-            canvas.drawCircle(rx * 0.48f, 0f, peaR, fillPaint)
-            canvas.restore()
-            return
+        when (tSlot) {
+            2 -> {
+                // Type 2 (Wool / White Cotton Cloud — exact WePlay fluffy cotton visual!)
+                val r = sizePx * 0.165f
+                fillPaint.color = Color.parseColor("#CBD5E1")
+                fillPaint.alpha = alpha
+                canvas.drawCircle(cx, cy + r * 0.35f, r * 1.25f, fillPaint)
+                fillPaint.color = Color.WHITE
+                fillPaint.alpha = alpha
+                canvas.drawCircle(cx - r * 0.85f, cy + r * 0.12f, r * 0.92f, fillPaint)
+                canvas.drawCircle(cx + r * 0.85f, cy + r * 0.12f, r * 0.92f, fillPaint)
+                canvas.drawCircle(cx - r * 0.38f, cy - r * 0.45f, r * 0.95f, fillPaint)
+                canvas.drawCircle(cx + r * 0.42f, cy - r * 0.42f, r * 0.92f, fillPaint)
+                canvas.drawCircle(cx, cy + r * 0.08f, r * 1.05f, fillPaint)
+                strokePaint.color = Color.parseColor("#94A3B8")
+                strokePaint.alpha = (alpha * 0.85f).toInt()
+                strokePaint.strokeWidth = dp(0.95f)
+                canvas.drawCircle(cx, cy, r * 1.48f, strokePaint)
+                return
+            }
+            6 -> {
+                // Type 6 (Tree / Green Sprout Plant — matches WePlay vibrant green plant tile!)
+                val s = sizePx * 0.34f
+                strokePaint.color = Color.parseColor("#15803D")
+                strokePaint.alpha = alpha
+                strokePaint.strokeWidth = dp(2.0f)
+                canvas.drawLine(cx, cy + s * 0.85f, cx, cy - s * 0.15f, strokePaint)
+                // Left leaf
+                leafPath.reset()
+                leafPath.moveTo(cx, cy + s * 0.15f)
+                leafPath.quadTo(cx - s * 0.95f, cy - s * 0.10f, cx - s * 0.72f, cy - s * 0.72f)
+                leafPath.quadTo(cx - s * 0.08f, cy - s * 0.55f, cx, cy + s * 0.15f)
+                fillPaint.color = Color.parseColor("#22C55E")
+                fillPaint.alpha = alpha
+                canvas.drawPath(leafPath, fillPaint)
+                // Right leaf
+                leafPath.reset()
+                leafPath.moveTo(cx, cy + s * 0.05f)
+                leafPath.quadTo(cx + s * 0.95f, cy - s * 0.22f, cx + s * 0.75f, cy - s * 0.82f)
+                leafPath.quadTo(cx + s * 0.08f, cy - s * 0.62f, cx, cy + s * 0.05f)
+                fillPaint.color = Color.parseColor("#4ADE80")
+                fillPaint.alpha = alpha
+                canvas.drawPath(leafPath, fillPaint)
+                return
+            }
+            8 -> {
+                // Type 8 (Pea — crisp emerald green pea pod with 3 glowing peas!)
+                val rx = sizePx * 0.34f
+                val ry = sizePx * 0.19f
+                canvas.save()
+                canvas.translate(cx, cy)
+                canvas.rotate(-26f)
+                rectPea.set(-rx, -ry, rx, ry)
+                fillPaint.color = Color.parseColor("#16A34A")
+                fillPaint.alpha = alpha
+                canvas.drawRoundRect(rectPea, ry, ry, fillPaint)
+                strokePaint.color = Color.parseColor("#14532D")
+                strokePaint.alpha = alpha
+                strokePaint.strokeWidth = dp(1.0f)
+                canvas.drawRoundRect(rectPea, ry, ry, strokePaint)
+                val peaR = ry * 0.56f
+                fillPaint.color = Color.parseColor("#86EFAC")
+                fillPaint.alpha = alpha
+                canvas.drawCircle(-rx * 0.48f, 0f, peaR, fillPaint)
+                canvas.drawCircle(0f, 0f, peaR, fillPaint)
+                canvas.drawCircle(rx * 0.48f, 0f, peaR, fillPaint)
+                canvas.restore()
+                return
+            }
+            11 -> {
+                // Type 11 (White Ball — pearlescent glossy white ball matching WePlay!)
+                val r = sizePx * 0.27f
+                fillPaint.color = Color.parseColor("#E2E8F0")
+                fillPaint.alpha = alpha
+                canvas.drawCircle(cx, cy, r, fillPaint)
+                fillPaint.color = Color.WHITE
+                fillPaint.alpha = alpha
+                canvas.drawCircle(cx - r * 0.16f, cy - r * 0.16f, r * 0.74f, fillPaint)
+                strokePaint.color = Color.parseColor("#64748B")
+                strokePaint.alpha = (alpha * 0.9f).toInt()
+                strokePaint.strokeWidth = dp(1.1f)
+                canvas.drawCircle(cx, cy, r, strokePaint)
+                // Soft curved highlight seam
+                strokePaint.color = Color.parseColor("#94A3B8")
+                strokePaint.strokeWidth = dp(0.9f)
+                rectPea.set(cx - r * 0.65f, cy - r * 0.45f, cx + r * 0.65f, cy + r * 0.55f)
+                canvas.drawArc(rectPea, 18f, 140f, false, strokePaint)
+                return
+            }
         }
-        glyphPaint.textSize = (sizePx * 0.52f).coerceIn(sp(10f), sp(23f))
+        glyphPaint.textSize = (sizePx * 0.50f).coerceIn(sp(9.5f), sp(22f))
         glyphPaint.alpha = alpha
         val ty = cy - (glyphPaint.descent() + glyphPaint.ascent()) * 0.5f
         canvas.drawText(typeGlyphs[tSlot], cx, ty, glyphPaint)
@@ -562,15 +765,18 @@ class LiveBoard3DView @JvmOverloads constructor(
         tSlot: Int,
         uncovered: Boolean,
         isInspected: Boolean,
+        stackDepth: Int,
         depthWall: Float,
-        corner: Float
+        corner: Float,
+        drawIdBadge: Boolean
     ) {
         val isDiamond = (tSlot == 1)
+        val isHighlighted = isInspected || stackDepth > 0
 
         // 1. Cast Layer Shadow
         if (is3DDepthEnabled) {
             rectShadow.set(cx - halfW + dp(1.8f), cy - halfH + depthWall + dp(1.8f), cx + halfW + dp(2.8f), cy + halfH + depthWall + dp(3.0f))
-            fillPaint.color = if (uncovered) Color.parseColor("#70000000") else Color.parseColor("#3E000000")
+            fillPaint.color = if (uncovered || isHighlighted) Color.parseColor("#70000000") else Color.parseColor("#3E000000")
             canvas.drawRoundRect(rectShadow, corner, corner, fillPaint)
         }
 
@@ -581,41 +787,241 @@ class LiveBoard3DView @JvmOverloads constructor(
         } else {
             fillPaint.color = neonSide[tSlot]
         }
-        fillPaint.alpha = if (uncovered) 255 else if (isXRayEnabled) 155 else 210
+        fillPaint.alpha = if (uncovered || isHighlighted) 255 else if (isXRayEnabled) 155 else 210
         canvas.drawRoundRect(rectSide, corner, corner, fillPaint)
 
-        // 3. Main Top Face (Classic Crazy Alpaca Ivory Porcelain vs Royal Sapphire Diamond vs Neon)
+        // 3. Main Top Face
         rectMain.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         if (isClassicIvoryStyle) {
             fillPaint.color = if (isDiamond) Color.parseColor("#133D70") else Color.parseColor("#F5F9EE")
         } else {
             fillPaint.color = neonFace[tSlot]
         }
-        fillPaint.alpha = if (uncovered) 255 else if (isXRayEnabled) 170 else 225
+        fillPaint.alpha = if (uncovered || isHighlighted) 255 else if (isXRayEnabled) 170 else 225
         canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
 
-        // 4. Crisp 3D Bevel Rim Border
-        strokePaint.strokeWidth = if (isInspected) dp(2.2f) else if (isDiamond) dp(1.5f) else dp(1.05f)
+        // 4. Crisp 3D Bevel Rim Border (color-coded by 3-layer stack peek depth!)
+        strokePaint.strokeWidth = when {
+            isInspected -> dp(2.5f)
+            stackDepth > 0 -> dp(2.0f)
+            isDiamond -> dp(1.5f)
+            else -> dp(1.05f)
+        }
         strokePaint.color = when {
             isInspected -> Color.parseColor("#00F5A0")
+            stackDepth == 1 -> Color.parseColor("#00D4FF")
+            stackDepth == 2 -> Color.parseColor("#FFB800")
+            stackDepth == 3 -> Color.parseColor("#A78BFA")
             isDiamond -> Color.parseColor("#00E5FF")
             isClassicIvoryStyle -> Color.parseColor("#86C99B")
             else -> accentRims[tSlot]
         }
-        strokePaint.alpha = if (isInspected) 255 else if (uncovered) 240 else if (isXRayEnabled) 140 else 100
+        strokePaint.alpha = if (isHighlighted) 255 else if (uncovered) 240 else if (isXRayEnabled) 140 else 100
         canvas.drawRoundRect(rectMain, corner, corner, strokePaint)
 
         // 5. Official Tile Icon
-        val showGlyph = uncovered || isXRayEnabled || snap.blocks.size <= 70
+        val showGlyph = uncovered || isXRayEnabled || isHighlighted || snap.blocks.size <= 70
         if (showGlyph) {
-            val gAlpha = if (uncovered) 255 else if (isXRayEnabled) 195 else 115
+            val gAlpha = if (uncovered || isHighlighted) 255 else if (isXRayEnabled) 195 else 115
             drawTileSymbol(canvas, tSlot, cx, cy, halfH * 2f, gAlpha)
         }
 
-        // 6. Authentic WePlay Dark Mask on Buried Tiles (Block.MaskNode), lifted when X-Ray is ON
-        if (!uncovered && !isXRayEnabled) {
+        // 6. Authentic WePlay Dark Mask on Buried Tiles (lifted for X-Ray or active Stack Peek)
+        if (!uncovered && !isXRayEnabled && !isHighlighted) {
             fillPaint.color = if (isClassicIvoryStyle) Color.parseColor("#8C081018") else Color.parseColor("#7805070B")
             canvas.drawRoundRect(rectMain, corner, corner, fillPaint)
+        }
+
+        // 7. Tiny Server Type ID badge (e.g. "2", "6", "11") or Stack Depth Tag ("-1", "-2", "-3")
+        if (stackDepth in 1..3 && halfW >= dp(9f)) {
+            val tagCol = when (stackDepth) {
+                1 -> Color.parseColor("#00D4FF")
+                2 -> Color.parseColor("#FFB800")
+                else -> Color.parseColor("#A78BFA")
+            }
+            val bw = dp(13f)
+            val bh = dp(10.5f)
+            rectMiniPill.set(cx + halfW - bw - dp(1.5f), cy - halfH + dp(1.5f), cx + halfW - dp(1.5f), cy - halfH + dp(1.5f) + bh)
+            fillPaint.color = tagCol
+            fillPaint.alpha = 245
+            canvas.drawRoundRect(rectMiniPill, dp(3f), dp(3f), fillPaint)
+            badgePaint.textSize = sp(7.2f)
+            badgePaint.color = Color.parseColor("#04100C")
+            canvas.drawText("-$stackDepth", rectMiniPill.centerX(), rectMiniPill.bottom - dp(2.2f), badgePaint)
+        } else if (drawIdBadge && showTypeIds && uncovered && !isCompactStageMode && halfW >= dp(12f)) {
+            badgePaint.textSize = sp(6.8f)
+            badgePaint.color = if (isDiamond || !isClassicIvoryStyle) Color.parseColor("#AAFFFFFF") else Color.parseColor("#8A1E3A2F")
+            canvas.drawText("$tSlot", cx - halfW + dp(5.5f), cy - halfH + dp(8.5f), badgePaint)
+        }
+    }
+
+    /**
+     * Draws the Floating 3D Glass 3-Layer Stack Peek Callout right on the Map Canvas (ZERO pause!).
+     */
+    private fun drawStackPeekCallout(canvas: Canvas) {
+        if (isCompactStageMode || inspectedIdx !in snap.blocks.indices) return
+        if (inspectedIdx in snap.removed.indices && snap.removed[inspectedIdx]) return
+
+        val root = snap.blocks[inspectedIdx]
+        val w = width.toFloat()
+        val cardW = (w - dp(20f)).coerceAtMost(dp(336f))
+        val hasL1 = layer1Count > 0
+        val hasL2 = layer2Count > 0
+        val hasL3 = layer3Count > 0
+        val rowCount = (if (hasL1) 1 else 0) + (if (hasL2) 1 else 0) + (if (hasL3) 1 else 0)
+        val cardH = dp(48f) + (rowCount.coerceAtLeast(1) * dp(28f)) + dp(18f)
+
+        val tileY = blockCenterY(root)
+        val cx = (w - cardW) * 0.5f
+        // Smartly anchor ABOVE the tapped tile if it's in the lower half, or BELOW if in the upper half
+        val topY = if (tileY > trayTopY * 0.52f) {
+            (dp(10f)).coerceAtMost((tileY - tileDrawH * 0.65f - cardH).coerceAtLeast(dp(8f)))
+        } else {
+            (tileY + tileDrawH * 0.65f + dp(8f)).coerceAtMost((trayTopY - cardH - dp(8f)).coerceAtLeast(dp(8f)))
+        }
+
+        rectCallout.set(cx, topY, cx + cardW, topY + cardH)
+
+        // Subtle connector laser line from tapped tile to callout card
+        strokePaint.color = Color.parseColor("#AA00F5A0")
+        strokePaint.strokeWidth = dp(1.4f)
+        val anchorY = if (rectCallout.centerY() < tileY) rectCallout.bottom else rectCallout.top
+        canvas.drawLine(blockCenterX(root), tileY, rectCallout.centerX(), anchorY, strokePaint)
+
+        // Glass Card Backdrop + Glowing Mint-Cyan Border
+        fillPaint.color = Color.parseColor("#F209131F")
+        fillPaint.alpha = 246
+        canvas.drawRoundRect(rectCallout, dp(16f), dp(16f), fillPaint)
+        strokePaint.color = Color.parseColor("#CC00F5A0")
+        strokePaint.strokeWidth = dp(1.4f)
+        canvas.drawRoundRect(rectCallout, dp(16f), dp(16f), strokePaint)
+
+        // Top Header: Tapped Tile Icon + Official Name + Type ID + Layer + State + Close X
+        val rootSlot = typeSlot(root.type)
+        val iconCx = rectCallout.left + dp(20f)
+        val iconCy = rectCallout.top + dp(21f)
+        drawTileSymbol(canvas, rootSlot, iconCx, iconCy, dp(24f), 255)
+
+        val stateTxt = if (isUncovered(inspectedIdx)) "OPEN" else "COVERED"
+        calloutTitlePaint.textSize = sp(11.8f)
+        calloutTitlePaint.color = Color.parseColor("#F5F9FF")
+        canvas.drawText(
+            "${typeNames[rootSlot]} (T${root.type}) • L${root.layer} • $stateTxt",
+            rectCallout.left + dp(36f),
+            rectCallout.top + dp(20f),
+            calloutTitlePaint
+        )
+        calloutSubPaint.textSize = sp(9.2f)
+        calloutSubPaint.color = Color.parseColor("#00F5A0")
+        canvas.drawText(
+            "3-LAYER X-RAY STACK  •  ${totalBuriedInStack} BURIED BELOW",
+            rectCallout.left + dp(36f),
+            rectCallout.top + dp(33f),
+            calloutSubPaint
+        )
+
+        // Dismiss [✕] Button
+        val closeR = dp(11f)
+        val closeCx = rectCallout.right - dp(19f)
+        val closeCy = rectCallout.top + dp(20f)
+        rectCloseBtn.set(closeCx - dp(18f), closeCy - dp(18f), closeCx + dp(18f), closeCy + dp(18f))
+        fillPaint.color = Color.parseColor("#24FFFFFF")
+        canvas.drawCircle(closeCx, closeCy, closeR, fillPaint)
+        badgePaint.textSize = sp(10.5f)
+        badgePaint.color = Color.parseColor("#E2E8F0")
+        canvas.drawText("✕", closeCx, closeCy + dp(3.8f), badgePaint)
+
+        // Horizontal divider
+        strokePaint.color = Color.parseColor("#26FFFFFF")
+        strokePaint.strokeWidth = dp(0.9f)
+        canvas.drawLine(rectCallout.left + dp(12f), rectCallout.top + dp(41f), rectCallout.right - dp(12f), rectCallout.top + dp(41f), strokePaint)
+
+        var rowY = rectCallout.top + dp(47f)
+        if (rowCount == 0) {
+            calloutSubPaint.textSize = sp(10.5f)
+            calloutSubPaint.color = Color.parseColor("#94A3B8")
+            canvas.drawText("Base Layer Tile — nothing buried underneath.", rectCallout.left + dp(14f), rowY + dp(16f), calloutSubPaint)
+        } else {
+            if (hasL1) {
+                drawPeekLayerRow(canvas, rectCallout.left + dp(10f), rowY, cardW - dp(20f), "L-1", Color.parseColor("#00D4FF"), layer1List, layer1Count, showFrees = true)
+                rowY += dp(28f)
+            }
+            if (hasL2) {
+                drawPeekLayerRow(canvas, rectCallout.left + dp(10f), rowY, cardW - dp(20f), "L-2", Color.parseColor("#FFB800"), layer2List, layer2Count, showFrees = false)
+                rowY += dp(28f)
+            }
+            if (hasL3) {
+                drawPeekLayerRow(canvas, rectCallout.left + dp(10f), rowY, cardW - dp(20f), "L-3", Color.parseColor("#A78BFA"), layer3List, layer3Count, showFrees = false)
+            }
+        }
+
+        // Bottom Live Footer
+        calloutSubPaint.textSize = sp(8.5f)
+        calloutSubPaint.color = Color.parseColor("#8CA0B8")
+        canvas.drawText(
+            "Board stays LIVE (zero pause) • Tap tile or ✕ to close",
+            rectCallout.left + dp(14f),
+            rectCallout.bottom - dp(7f),
+            calloutSubPaint
+        )
+    }
+
+    private fun drawPeekLayerRow(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        availW: Float,
+        tag: String,
+        accent: Int,
+        idxArr: IntArray,
+        cnt: Int,
+        showFrees: Boolean
+    ) {
+        val rowH = dp(23f)
+        val tagW = dp(31f)
+        rectMiniPill.set(left, top, left + tagW, top + rowH)
+        fillPaint.color = (accent and 0x00FFFFFF) or (0x2E shl 24)
+        canvas.drawRoundRect(rectMiniPill, dp(7f), dp(7f), fillPaint)
+        strokePaint.color = accent
+        strokePaint.strokeWidth = dp(1.0f)
+        canvas.drawRoundRect(rectMiniPill, dp(7f), dp(7f), strokePaint)
+        badgePaint.textSize = sp(8.8f)
+        badgePaint.color = accent
+        canvas.drawText(tag, rectMiniPill.centerX(), top + dp(14.8f), badgePaint)
+
+        var xCur = left + tagW + dp(6f)
+        val rightLim = left + availW - dp(2f)
+        val showMax = min(cnt, 4)
+
+        for (i in 0 until showMax) {
+            val bIdx = idxArr[i]
+            if (bIdx !in snap.blocks.indices) continue
+            val b = snap.blocks[bIdx]
+            val ts = typeSlot(b.type)
+            val freesNow = showFrees && countLiveCovers(bIdx) <= 1
+            val label = if (freesNow) "T${b.type}·L${b.layer}✓" else "T${b.type}·L${b.layer}"
+            calloutSubPaint.textSize = sp(8.6f)
+            val txtW = calloutSubPaint.measureText(label)
+            val chipW = dp(22f) + txtW + dp(8f)
+            if (xCur + chipW > rightLim) break
+
+            rectMiniPill.set(xCur, top, xCur + chipW, top + rowH)
+            fillPaint.color = if (freesNow) Color.parseColor("#2400F5A0") else Color.parseColor("#18FFFFFF")
+            canvas.drawRoundRect(rectMiniPill, dp(7f), dp(7f), fillPaint)
+            strokePaint.color = if (freesNow) Color.parseColor("#AA00F5A0") else Color.parseColor("#35FFFFFF")
+            strokePaint.strokeWidth = dp(0.9f)
+            canvas.drawRoundRect(rectMiniPill, dp(7f), dp(7f), strokePaint)
+
+            drawTileSymbol(canvas, ts, xCur + dp(11.5f), top + rowH * 0.5f, dp(16.5f), 255)
+            calloutSubPaint.color = if (freesNow) Color.parseColor("#00F5A0") else Color.parseColor("#E2E8F0")
+            canvas.drawText(label, xCur + dp(21f), top + dp(14.6f), calloutSubPaint)
+            xCur += chipW + dp(5f)
+        }
+
+        if (cnt > showMax && xCur + dp(24f) <= rightLim) {
+            calloutSubPaint.textSize = sp(8.6f)
+            calloutSubPaint.color = accent
+            canvas.drawText("+${cnt - showMax}", xCur + dp(2f), top + dp(14.6f), calloutSubPaint)
         }
     }
 
@@ -623,6 +1029,16 @@ class LiveBoard3DView @JvmOverloads constructor(
         if (event.action == MotionEvent.ACTION_UP && snap.blocks.isNotEmpty()) {
             val tx = event.x
             val ty = event.y
+
+            // 1. Tap on Close [✕] button inside Callout Card
+            if (inspectedIdx >= 0 && !rectCloseBtn.isEmpty && rectCloseBtn.contains(tx, ty)) {
+                clearInspection()
+                onTileInspected?.invoke("1:1 Official Pattern • Tap upper face of any tile for 3-Layer Stack Peek")
+                invalidate()
+                return true
+            }
+
+            // 2. Hit-test topmost tile under finger (upper face!)
             for (k in sortedOrder.lastIndex downTo 0) {
                 val idx = sortedOrder[k]
                 if (idx in snap.removed.indices && snap.removed[idx]) continue
@@ -632,27 +1048,26 @@ class LiveBoard3DView @JvmOverloads constructor(
                 if (tx >= cx - tileDrawW * 0.5f && tx <= cx + tileDrawW * 0.5f &&
                     ty >= cy - tileDrawH * 0.5f && ty <= cy + tileDrawH * 0.5f
                 ) {
-                    inspectedIdx = idx
-                    val ts = typeSlot(b.type)
-                    val under = snap.coveredBy.getOrNull(idx)
-                        ?.filter { it in snap.removed.indices && !snap.removed[it] }
-                        ?.take(3)
-                        ?.map {
-                            val uts = typeSlot(snap.blocks[it].type)
-                            if (uts == 8) "Pea" else "${typeGlyphs[uts]}${typeNames[uts]}"
-                        }
-                        ?: emptyList()
-                    val stateTxt = if (isUncovered(idx)) "OPEN" else "COVERED"
-                    val selfLabel = if (ts == 8) "Pea" else "${typeGlyphs[ts]} ${typeNames[ts]}"
-                    val info = if (under.isNotEmpty()) {
-                        "L${b.layer} • $selfLabel (T${b.type}) • $stateTxt • Below: ${under.joinToString(", ")}"
+                    if (idx == inspectedIdx) {
+                        clearInspection()
+                        onTileInspected?.invoke("1:1 Official Pattern • Tap upper face of any tile for 3-Layer Stack Peek")
                     } else {
-                        "L${b.layer} • $selfLabel (T${b.type}) • $stateTxt • Base Layer"
+                        computeStackPeek(idx)
+                        val ts = typeSlot(b.type)
+                        val stateTxt = if (isUncovered(idx)) "OPEN" else "COVERED"
+                        val info = "L${b.layer} • ${typeNames[ts]} (T${b.type}) • $stateTxt • L-1:$layer1Count  L-2:$layer2Count  L-3:$layer3Count"
+                        onTileInspected?.invoke(info)
                     }
-                    onTileInspected?.invoke(info)
                     invalidate()
                     return true
                 }
+            }
+
+            // 3. Tap on empty background dismisses active callout cleanly
+            if (inspectedIdx >= 0) {
+                clearInspection()
+                onTileInspected?.invoke("1:1 Official Pattern • Tap upper face of any tile for 3-Layer Stack Peek")
+                invalidate()
             }
         }
         return true
@@ -675,7 +1090,7 @@ class LiveBoard3DView @JvmOverloads constructor(
             emptyTitlePaint.textSize = if (isCompactStageMode) sp(13f) else sp(15f)
             canvas.drawText("1:1 3D BOARD STANDBY", w * 0.5f, cy + dp(62f), emptyTitlePaint)
             emptySubPaint.textSize = sp(11.5f)
-            canvas.drawText("Start match or tap '▶ Preview' to watch live 3D clear", w * 0.5f, cy + dp(80f), emptySubPaint)
+            canvas.drawText("Start match or tap '▶ Preview' to test 3-Layer Stack Peek", w * 0.5f, cy + dp(80f), emptySubPaint)
             drawTrayDock(canvas)
             return
         }
@@ -683,12 +1098,13 @@ class LiveBoard3DView @JvmOverloads constructor(
         val depthWall = if (is3DDepthEnabled) (if (isCompactStageMode) dp(3.0f) else dp(4.5f)) else dp(1.2f)
         val corner = (tileDrawW * 0.18f).coerceIn(dp(4.0f), dp(8.0f))
 
-        // 1. Render all remaining blocks in exact 3D Painter's Order with exact WePlay row=X / col=Y orientation
+        // 1. Render all remaining blocks in exact 3D Painter's Order
         for (k in sortedOrder.indices) {
             val idx = sortedOrder[k]
             if (idx in snap.removed.indices && snap.removed[idx]) continue
             val b = blocks[idx]
             val uncovered = isUncovered(idx)
+            val sDepth = if (idx < depthTagByIdx.size) depthTagByIdx[idx] else 0
             drawTileCard3D(
                 canvas = canvas,
                 cx = blockCenterX(b),
@@ -698,15 +1114,17 @@ class LiveBoard3DView @JvmOverloads constructor(
                 tSlot = typeSlot(b.type),
                 uncovered = uncovered,
                 isInspected = (idx == inspectedIdx),
+                stackDepth = sDepth,
                 depthWall = depthWall,
-                corner = corner
+                corner = corner,
+                drawIdBadge = true
             )
         }
 
         // 2. Render Official 7-Slot Hand Tray + Live 5-Diamond Hot Time Charge Bar
         drawTrayDock(canvas)
 
-        // 3. Render Flying 3D Tiles arcing from Pile -> Hand Tray (BLOCKMOVETIME ~ 0.25s)
+        // 3. Render Flying 3D Tiles arcing from Pile -> Hand Tray
         val now = System.currentTimeMillis()
         for (f in flyers) {
             if (!f.active) continue
@@ -725,8 +1143,10 @@ class LiveBoard3DView @JvmOverloads constructor(
                 tSlot = typeSlot(f.tileType),
                 uncovered = true,
                 isInspected = false,
+                stackDepth = 0,
                 depthWall = depthWall,
-                corner = corner
+                corner = corner,
+                drawIdBadge = false
             )
         }
 
@@ -747,6 +1167,9 @@ class LiveBoard3DView @JvmOverloads constructor(
             fillPaint.alpha = s.alpha.toInt().coerceIn(0, 255)
             canvas.drawCircle(s.x, s.y, s.radius, fillPaint)
         }
+
+        // 6. Floating On-Map 3-Layer Stack Peek Glass Callout (topmost, zero pause!)
+        drawStackPeekCallout(canvas)
     }
 
     private fun drawTrayDock(canvas: Canvas) {
@@ -754,13 +1177,13 @@ class LiveBoard3DView @JvmOverloads constructor(
         val dockPad = dp(8f)
         rectTray.set(dockPad, trayTopY + dp(2f), w - dockPad, height - dp(4f))
         fillPaint.color = Color.parseColor("#E80B131E")
+        fillPaint.alpha = 255
         canvas.drawRoundRect(rectTray, dp(16f), dp(16f), fillPaint)
         val danger = snap.trayTypes.size >= 6
         strokePaint.color = if (danger) Color.parseColor("#DDFF3366") else Color.parseColor("#4D00D4FF")
         strokePaint.strokeWidth = dp(1.2f)
         canvas.drawRoundRect(rectTray, dp(16f), dp(16f), strokePaint)
 
-        // Full Arena Mode shows the 5-Diamond Hot Time Charge Bar above the 7-slot Hand Tray
         val slotTop: Float
         val slotH: Float
         if (!isCompactStageMode) {
@@ -811,8 +1234,10 @@ class LiveBoard3DView @JvmOverloads constructor(
                     tSlot = ts,
                     uncovered = true,
                     isInspected = isSosSlot,
+                    stackDepth = 0,
                     depthWall = dp(2.2f),
-                    corner = corner
+                    corner = corner,
+                    drawIdBadge = true
                 )
             } else {
                 fillPaint.color = if (isSosSlot) Color.parseColor("#240E17") else Color.parseColor("#111A26")

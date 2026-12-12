@@ -5,15 +5,17 @@ import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class MatchProgress(
     val stageBadge: String = "READY",
     val headline: String = "Ready to Launch",
-    val detail: String = "Tap Launch Engine to connect",
+    val detail: String = "Tap Engage Engine to connect",
     val clearedBlocks: Int = 0,
     val totalBlocks: Int = 0,
     val percent: Int = 0,
     val isCompleted: Boolean = false,
+    val completionSeq: Long = 0L,
     val sessionWins: Int = 0,
     val planStatus: String = "",     // "FULL", "PARTIAL", or ""
     val plannedBlocks: Int = 0,
@@ -21,11 +23,18 @@ data class MatchProgress(
     val elapsedLabel: String = ""    // Live continuous match timer, e.g. "18.4s / 45s"
 )
 
+data class ConnectedBannerEvent(
+    val seq: Long = 0L,
+    val modeName: String = ""
+)
+
 object BotLogBus {
     private const val MAX_LINES = 100
     private val lock = Any()
     private val ring = ArrayDeque<String>(MAX_LINES + 5)
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val compSeqGen = AtomicLong(0L)
+    private val connSeqGen = AtomicLong(0L)
 
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running
@@ -36,8 +45,11 @@ object BotLogBus {
     private val _progress = MutableStateFlow(MatchProgress())
     val progress: StateFlow<MatchProgress> = _progress
 
-    private val _logs = MutableStateFlow("Ready. Tap Launch Engine to connect.")
+    private val _logs = MutableStateFlow("Ready. Tap Engage Engine or open 3D Arena.")
     val logs: StateFlow<String> = _logs
+
+    private val _connectedEvent = MutableStateFlow(ConnectedBannerEvent())
+    val connectedEvent: StateFlow<ConnectedBannerEvent> = _connectedEvent
 
     fun setRunning(value: Boolean) {
         _running.value = value
@@ -45,6 +57,10 @@ object BotLogBus {
 
     fun setStatus(text: String) {
         _status.value = text
+    }
+
+    fun notifyConnected(modeName: String) {
+        _connectedEvent.value = ConnectedBannerEvent(connSeqGen.incrementAndGet(), modeName)
     }
 
     fun updateTimerOnly(timerLabel: String) {
@@ -80,6 +96,11 @@ object BotLogBus {
         val effPlanProfile = planProfile ?: if (keepPlan) cur.planProfile else ""
         val keepTimer = stageBadge == "STAGE 1" || stageBadge == "STAGE 2" || stageBadge == "FINISHING" || stageBadge == "COMPLETE"
         val effElapsed = elapsedLabel ?: if (keepTimer) cur.elapsedLabel else ""
+        val nextCompSeq = if (isCompleted && !cur.isCompleted) {
+            compSeqGen.incrementAndGet()
+        } else {
+            cur.completionSeq
+        }
 
         _progress.value = MatchProgress(
             stageBadge = stageBadge,
@@ -89,6 +110,7 @@ object BotLogBus {
             totalBlocks = totalBlocks,
             percent = pct,
             isCompleted = isCompleted,
+            completionSeq = nextCompSeq,
             sessionWins = sessionWins ?: cur.sessionWins,
             planStatus = effPlanStatus,
             plannedBlocks = effPlannedBlocks,

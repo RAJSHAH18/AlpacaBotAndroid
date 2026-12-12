@@ -26,8 +26,8 @@ data class LiveBoardSnapshot(
     val stageBadge: String = "READY",
     val stageTitle: String = "Standby",
     val blocks: List<BlockInfo> = emptyList(),
-    val tileWRow: Int = 16,      // c.txt BLOCK_INFO.blocWidthPixNum (horizontal row units)
-    val tileHCol: Int = 20,      // c.txt BLOCK_INFO.blocHeightPixNum (vertical col units)
+    val tileWRow: Int = 16,      // c_2.txt BLOCK_INFO.blocWidthPixNum (horizontal row units)
+    val tileHCol: Int = 20,      // c_2.txt BLOCK_INFO.blocHeightPixNum (vertical col units)
     val covers: Array<IntArray> = emptyArray(),
     val coveredBy: Array<IntArray> = emptyArray(),
     val removed: BooleanArray = BooleanArray(0),
@@ -85,7 +85,6 @@ object LiveBoardBus {
                 idToIdx = map
                 covers = topo.covers
                 coveredBy = topo.coveredBy
-                // BoardGraph.detectHitbox returns tileH (row delta, ~16) and tileW (col delta, ~20)
                 tileWRow = topo.tileH
                 tileHCol = topo.tileW
                 removed = BooleanArray(newBlocks.size)
@@ -104,6 +103,18 @@ object LiveBoardBus {
         } catch (_: Throwable) {}
     }
 
+    /**
+     * Exact WePlay HandArea.calculateInsertIndex() from c_2.txt:
+     * Inserts adjacent to the last matching tile of the same type, or appends to end.
+     */
+    private fun calcTrayInsertIndexLocked(t: Int): Int {
+        for (i in tray.indices) {
+            if (i + 1 == tray.size) return i + 1
+            if (tray[i] == t && tray[i + 1] != t) return i + 1
+        }
+        return tray.size
+    }
+
     fun onTileTouched(blockId: String) {
         try {
             synchronized(lock) {
@@ -116,19 +127,51 @@ object LiveBoardBus {
                 lastPickedType = t
 
                 val now = System.currentTimeMillis()
-                val sameCount = tray.count { it == t }
-                val targetSlot: Int
-                if (sameCount >= 2) {
-                    val firstPos = tray.indexOfFirst { it == t }.coerceAtLeast(0)
-                    targetSlot = firstPos
-                    pushFxLocked(BoardFxEvent(++fxSeq, 1, idx, t, targetSlot, now))
-                    tray.removeAll { it == t }
-                    if (t == 1) diamondCharge = (diamondCharge + 1).coerceAtMost(5)
-                    pushFxLocked(BoardFxEvent(++fxSeq, 2, idx, t, targetSlot, now + 110L))
-                } else {
-                    targetSlot = tray.size.coerceAtMost(6)
-                    if (tray.size < 7) tray.add(t)
-                    pushFxLocked(BoardFxEvent(++fxSeq, 1, idx, t, targetSlot, now))
+                val insertPos = calcTrayInsertIndexLocked(t)
+                if (tray.size < 7) {
+                    tray.add(insertPos.coerceIn(0, tray.size), t)
+                }
+                val targetSlot = insertPos.coerceIn(0, 6)
+                pushFxLocked(BoardFxEvent(++fxSeq, 1, idx, t, targetSlot, now))
+
+                // Exact HandArea.findThreeBlock() check
+                var matchPos = -1
+                for (k in 0 until (tray.size - 2)) {
+                    if (tray[k] == tray[k + 1] && tray[k] == tray[k + 2]) {
+                        matchPos = k
+                        break
+                    }
+                }
+                if (matchPos >= 0) {
+                    val mType = tray[matchPos]
+                    tray.removeAt(matchPos + 2)
+                    tray.removeAt(matchPos + 1)
+                    tray.removeAt(matchPos)
+                    if (mType == 1) diamondCharge = (diamondCharge + 1).coerceAtMost(5)
+                    pushFxLocked(BoardFxEvent(++fxSeq, 2, idx, mType, matchPos.coerceIn(0, 6), now + 110L))
+                }
+                publishLocked()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Reconciles 3D Map pile + 7-slot Hand Tray directly to WePlay's live CMD_SYNC response!
+     */
+    fun syncFromServer(livePileIds: Set<String>, liveHandTypes: List<Int>?) {
+        try {
+            synchronized(lock) {
+                if (blocks.isEmpty()) return
+                var clr = 0
+                for (i in blocks.indices) {
+                    val stillOnServer = livePileIds.contains(blocks[i].id)
+                    removed[i] = !stillOnServer
+                    if (!stillOnServer) clr++
+                }
+                clearedCount = clr
+                if (liveHandTypes != null) {
+                    tray.clear()
+                    for (t in liveHandTypes.take(7)) tray.add(t)
                 }
                 publishLocked()
             }
@@ -206,9 +249,9 @@ object LiveBoardBus {
     fun startDemoPreview(onDemoComplete: () -> Unit) {
         stopDemo()
         val coords = ArrayList<Triple<Int, Int, Int>>(63)
-        // Layer 0: Wide 5x5 base (row = X step 16, col = Y step 20)
+        // Layer 0: Sculpted 5x5 base (21 tiles)
         for (c in 0 until 5) for (r in 0 until 5) {
-            if ((c == 0 || c == 4) && (r == 0 || r == 4)) continue // sculpted octagonal base (21 tiles)
+            if ((c == 0 || c == 4) && (r == 0 || r == 4)) continue
             coords.add(Triple(0, r * 16, c * 20))
         }
         // Layer 1: 4x4 mid-stack offset by half-tile (8, 10) -> 16 tiles
@@ -217,7 +260,7 @@ object LiveBoardBus {
         for (c in 0 until 3) for (r in 0 until 4) coords.add(Triple(2, r * 16 + 8, c * 20 + 20))
         // Layer 3: 3x3 upper deck -> 9 tiles
         for (c in 0 until 3) for (r in 0 until 3) coords.add(Triple(3, r * 16 + 16, c * 20 + 20))
-        // Layer 4: 5-tile Crown Apex (cross shape -> total 21+16+12+9+5 = 63 = 21 triplets!)
+        // Layer 4: 5-tile Crown Apex (total = 63 = 21 triplets)
         coords.add(Triple(4, 32, 20))
         coords.add(Triple(4, 16, 40))
         coords.add(Triple(4, 32, 40))
@@ -248,7 +291,6 @@ object LiveBoardBus {
         }
         val types = IntArray(n)
         for (g in 0 until n / 3) {
-            // Put 2 Diamond triplets early so the 5-Diamond Hot Time bar lights up visibly!
             val t = when (g) {
                 0, 4 -> 1
                 else -> 2 + ((g - 1) % 15)
@@ -266,11 +308,11 @@ object LiveBoardBus {
         loadBoard("STAGE 2", "3D Live Preview", demoBlocks, isDemo = true)
 
         demoJob = demoScope.launch {
-            delay(260L)
+            delay(280L)
             for (idx in pickOrder) {
                 if (!isActive || !isDemoMode) return@launch
                 onTileTouched("demo-$idx")
-                delay(105L)
+                delay(115L)
             }
             if (isActive && isDemoMode) {
                 onMatchFinished(true)

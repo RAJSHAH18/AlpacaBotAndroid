@@ -1,7 +1,6 @@
 package com.alpaca.bot
 
 import android.Manifest
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -29,6 +28,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -48,6 +48,22 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private enum class ToastTone { MINT, CYAN, AMBER, CRIMSON }
+
+    private data class PendingToast(
+        val tone: ToastTone,
+        val title: String,
+        val subtitle: String
+    )
+
+    private data class PendingVictory(
+        val seq: Long,
+        val isFull: Boolean,
+        val cleared: Int,
+        val total: Int,
+        val timeLabel: String,
+        val profile: String,
+        val wins: Int
+    )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -107,6 +123,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMapStagePill: TextView
     private lateinit var tvMapTimer: TextView
     private lateinit var tvMapInspectInfo: TextView
+    private lateinit var btnMapIds: TextView
     private lateinit var btnMapStyle: TextView
     private lateinit var btnMap3D: TextView
     private lateinit var btnMapXRay: TextView
@@ -166,17 +183,35 @@ class MainActivity : AppCompatActivity() {
     private var activeTabIndex: Int = 0
     private var isHeroFlippedToMap: Boolean = false
     private var isHeroFlipping: Boolean = false
+    private var isActivityResumed: Boolean = false
+
     private var lastStageForToast: String = "READY"
     private var lastPlanForToast: String = ""
-    private var lastCompletedShown: Boolean = false
+    private var lastConnectedSeq: Long = 0L
+    private var lastCelebratedSeq: Long = 0L
+    private var pendingToast: PendingToast? = null
+    private var pendingVictory: PendingVictory? = null
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        if (result.resultCode == RESULT_OK) {
             startWePlayCaptureService()
         } else {
             showScenarioToast(ToastTone.AMBER, "VPN Permission Needed", "Allow local VPN once to auto-capture WePlay")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureEdgeToEdgeBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
         }
     }
 
@@ -187,14 +222,7 @@ class MainActivity : AppCompatActivity() {
             BotLogBus.log("Previous crash captured:\n$trace")
         }
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-
+        configureEdgeToEdgeBars()
         setContentView(R.layout.activity_main)
 
         ambientBackdrop = findViewById(R.id.ambientBackdrop)
@@ -262,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         tvMapStagePill = findViewById(R.id.tvMapStagePill)
         tvMapTimer = findViewById(R.id.tvMapTimer)
         tvMapInspectInfo = findViewById(R.id.tvMapInspectInfo)
+        btnMapIds = findViewById(R.id.btnMapIds)
         btnMapStyle = findViewById(R.id.btnMapStyle)
         btnMap3D = findViewById(R.id.btnMap3D)
         btnMapXRay = findViewById(R.id.btnMapXRay)
@@ -310,7 +339,7 @@ class MainActivity : AppCompatActivity() {
         tvVictoryProfile = findViewById(R.id.tvVictoryProfile)
         btnVictoryContinue = findViewById(R.id.btnVictoryContinue)
 
-        // Configure high-resolution 3D perspective camera distance (prevents clipping on 1080x2400 screens!)
+        // High-resolution 3D perspective camera distance (clean flips on 1080x2400 screens!)
         val camDist = 14000f * resources.displayMetrics.density
         heroFlipStage.cameraDistance = camDist
         heroFrontFace.cameraDistance = camDist
@@ -323,9 +352,8 @@ class MainActivity : AppCompatActivity() {
         attach3DTilt(heroFrontFace, maxDeg = 5.5f)
         attach3DTilt(cardModeSolo, maxDeg = 7.5f)
         attach3DTilt(cardModeTrio, maxDeg = 7.5f)
-        attachSpringPress(btnStartStop, btnFloat, btnQuickFlip, btnAutoCapture, btnVictoryContinue, btnMapDemo, btnMap3D, btnMapXRay, btnMapStyle)
+        attachSpringPress(btnStartStop, btnFloat, btnQuickFlip, btnAutoCapture, btnVictoryContinue, btnMapDemo, btnMap3D, btnMapXRay, btnMapStyle, btnMapIds)
 
-        // Size sliding nav rail active pill dynamically once measured
         navRailFrame.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             val innerW = v.width - v.paddingLeft - v.paddingRight
             if (innerW > 0) {
@@ -371,7 +399,7 @@ class MainActivity : AppCompatActivity() {
             autoSaveCurrentInputs()
             FloatingControlOverlay.refreshModePill(this)
             updateOneTimeSetupVisibility()
-            showScenarioToast(ToastTone.CYAN, "Solo 1P Mode", "Zero-SOS CMD_SYNC + 4-Wave NEON active")
+            showScenarioToast(ToastTone.CYAN, "Solo 1P Mode", "Unstoppable Zero-SOS CMD_SYNC + 4-Wave NEON")
         }
         val onSelectTrio = View.OnClickListener {
             stopWePlayCaptureService()
@@ -413,7 +441,7 @@ class MainActivity : AppCompatActivity() {
                 stopWePlayCaptureService()
                 LiveBoardBus.stopDemo()
                 cfg.save(this)
-                lastCompletedShown = false
+                pendingVictory = null
                 BotEngineController.start(this)
                 showScenarioToast(ToastTone.CYAN, "Engine Engaged", "Connecting to WePlay & syncing clock...")
             }
@@ -434,10 +462,25 @@ class MainActivity : AppCompatActivity() {
             showScenarioToast(ToastTone.CYAN, "Feed Cleared", "Terminal reset for next match")
         }
 
-        // 1:1 Live 3D Arena Controls
+        // 1:1 Live 3D Arena Controls (ZERO Pause!)
         liveBoard3D.onTileInspected = { info ->
             tvMapInspectInfo.text = info
             liveBoard3D.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        btnMapIds.setOnClickListener {
+            val next = !liveBoard3D.showTypeIds
+            liveBoard3D.showTypeIds = next
+            miniBoard3D.showTypeIds = next
+            if (next) {
+                btnMapIds.text = "IDs ✓"
+                btnMapIds.setBackgroundResource(R.drawable.bg_chip_emerald)
+                btnMapIds.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+                showScenarioToast(ToastTone.MINT, "Server Type IDs Shown", "Corner numbers match exact WePlay block_1..16 IDs")
+            } else {
+                btnMapIds.text = "IDs"
+                btnMapIds.setBackgroundResource(R.drawable.bg_subcard)
+                btnMapIds.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
         }
         btnMapStyle.setOnClickListener {
             val next = !liveBoard3D.isClassicIvoryStyle
@@ -447,7 +490,7 @@ class MainActivity : AppCompatActivity() {
                 btnMapStyle.text = "Ivory"
                 btnMapStyle.setBackgroundResource(R.drawable.bg_chip_emerald)
                 btnMapStyle.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-                showScenarioToast(ToastTone.MINT, "Classic Crazy Alpaca Tiles", "Authentic 3D Ivory + Sapphire Diamond styling")
+                showScenarioToast(ToastTone.MINT, "Classic Crazy Alpaca Tiles", "3D Ivory Porcelain + Sapphire Diamond styling")
             } else {
                 btnMapStyle.text = "Neon"
                 btnMapStyle.setBackgroundResource(R.drawable.bg_chip_indigo)
@@ -479,7 +522,7 @@ class MainActivity : AppCompatActivity() {
                 btnMapXRay.text = "X-Ray ✓"
                 btnMapXRay.setBackgroundResource(R.drawable.bg_chip_amber)
                 btnMapXRay.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
-                showScenarioToast(ToastTone.AMBER, "X-Ray Peek Active", "Buried lower-layer tile icons revealed")
+                showScenarioToast(ToastTone.AMBER, "Full Board X-Ray ON", "Buried icons revealed • Tap any tile for 3-Layer Stack Peek")
             } else {
                 btnMapXRay.text = "X-Ray"
                 btnMapXRay.setBackgroundResource(R.drawable.bg_subcard)
@@ -497,18 +540,21 @@ class MainActivity : AppCompatActivity() {
                 showScenarioToast(ToastTone.CYAN, "Preview Stopped", "Tap Preview anytime to replay")
             } else {
                 btnMapDemo.text = "■ Stop"
-                showScenarioToast(ToastTone.CYAN, "1:1 3D Crown Preview", "Exact row/col orientation + 5-Diamond Hot Time + 7-Slot Tray")
+                showScenarioToast(ToastTone.CYAN, "1:1 3D Crown Preview", "Tap ANY tile mid-clear to test 3-Layer Stack Peek (zero pause!)")
                 LiveBoardBus.startDemoPreview {
                     mainHandler.post {
                         btnMapDemo.text = "▶ Preview"
                         if (!isFinishing && !isDestroyed) {
-                            showVictoryOverlay(
-                                isFull = true,
-                                cleared = 63,
-                                total = 63,
-                                timeLabel = "45.2s / 45s",
-                                profile = "3D Preview • 1:1 Engine",
-                                wins = BotLogBus.progress.value.sessionWins.coerceAtLeast(1)
+                            deliverOrQueueVictory(
+                                PendingVictory(
+                                    seq = System.currentTimeMillis(),
+                                    isFull = true,
+                                    cleared = 63,
+                                    total = 63,
+                                    timeLabel = "45.2s / 45s",
+                                    profile = "3D Preview • 1:1 Engine",
+                                    wins = BotLogBus.progress.value.sessionWins.coerceAtLeast(1)
+                                )
                             )
                         }
                     }
@@ -522,9 +568,6 @@ class MainActivity : AppCompatActivity() {
         observeEngineState()
     }
 
-    /**
-     * Hardware-accelerated 180-degree 3D Y-Axis Stage Flip between 3D Gyroscope Core & Live 1:1 3D Board.
-     */
     private fun flipHeroStage() {
         if (isHeroFlipping) return
         isHeroFlipping = true
@@ -559,6 +602,7 @@ class MainActivity : AppCompatActivity() {
                     .withEndAction {
                         isHeroFlippedToMap = goingToMap
                         isHeroFlipping = false
+                        miniBoard3D.onVisibilityStateChanged()
                         btnQuickFlip.text = if (isHeroFlippedToMap) "↻ 3D Core" else "↻ 3D Map"
                         if (isHeroFlippedToMap) {
                             btnQuickFlip.setBackgroundResource(R.drawable.bg_orb_action_on)
@@ -625,7 +669,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showScenarioToast(tone: ToastTone, title: String, subtitle: String = "") {
+    /**
+     * Foreground-aware Scenario Toast: if the user is currently in WePlay, queues the toast
+     * so it animates live the instant they return to Alpaca Pro!
+     */
+    private fun showScenarioToast(
+        tone: ToastTone,
+        title: String,
+        subtitle: String = "",
+        queueIfBackground: Boolean = false,
+        systemToastIfBg: Boolean = false
+    ) {
+        if (!isActivityResumed) {
+            if (queueIfBackground) {
+                pendingToast = PendingToast(tone, title, subtitle)
+            }
+            if (systemToastIfBg) {
+                val msg = if (subtitle.isNotBlank()) "$title — $subtitle" else title
+                Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
         toastHideRunnable?.let { mainHandler.removeCallbacks(it) }
         val (bgRes, accentColor, iconStr) = when (tone) {
             ToastTone.MINT -> Triple(R.drawable.bg_toast_mint, ContextCompat.getColor(this, R.color.accent_cyan), "✓")
@@ -665,7 +730,17 @@ class MainActivity : AppCompatActivity() {
                 .start()
         }
         toastHideRunnable = hideRun
-        mainHandler.postDelayed(hideRun, 2600L)
+        mainHandler.postDelayed(hideRun, 2800L)
+    }
+
+    private fun deliverOrQueueVictory(v: PendingVictory) {
+        if (!isActivityResumed) {
+            pendingVictory = v
+            return
+        }
+        lastCelebratedSeq = v.seq
+        pendingVictory = null
+        showVictoryOverlay(v.isFull, v.cleared, v.total, v.timeLabel, v.profile, v.wins)
     }
 
     private fun showVictoryOverlay(
@@ -711,11 +786,15 @@ class MainActivity : AppCompatActivity() {
             .start()
 
         victoryOverlayRoot.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        victoryParticles.triggerCelebration(isFull)
+        victoryParticles.post {
+            if (victoryOverlayRoot.visibility == View.VISIBLE) {
+                victoryParticles.triggerCelebration(isFull)
+            }
+        }
 
         val autoHide = Runnable { hideVictoryOverlay() }
         victoryHideRunnable = autoHide
-        mainHandler.postDelayed(autoHide, 4700L)
+        mainHandler.postDelayed(autoHide, 4900L)
     }
 
     private fun hideVictoryOverlay() {
@@ -743,7 +822,7 @@ class MainActivity : AppCompatActivity() {
                     p.animate()
                         .alpha(1f)
                         .translationX(0f)
-                        .setDuration(210L)
+                        .setDuration(200L)
                         .setInterpolator(DecelerateInterpolator())
                         .start()
                 } else {
@@ -755,7 +834,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Slide the glowing active rail pill smoothly across the 4 tabs
+        // Smooth zero-pause animation handoff: hidden 3D views stop drawing immediately!
+        liveBoard3D.onVisibilityStateChanged()
+        miniBoard3D.onVisibilityStateChanged()
+
         val innerW = navRailFrame.width - navRailFrame.paddingLeft - navRailFrame.paddingRight
         if (innerW > 0) {
             val targetX = (index * (innerW / 4)).toFloat()
@@ -1045,8 +1127,15 @@ class MainActivity : AppCompatActivity() {
                         isBindingUi = false
                         llCaptureListening.visibility = View.GONE
                         updateOneTimeSetupVisibility()
-                        tvStatusDetail.text = "Solo UID ${st.uid} saved — tap Engage Engine!"
-                        showScenarioToast(ToastTone.MINT, "Solo Account Captured ✓", "UID ${st.uid} saved — Ready to Engage!")
+                        tvStatusDetail.text = "Solo UID ${st.uid} captured ✓ — Tap Engage Engine!"
+                        // Instant feedback in WePlay (system toast) + guaranteed Mint banner replay on return!
+                        showScenarioToast(
+                            ToastTone.MINT,
+                            "Solo Account Captured ✓",
+                            "UID ${st.uid} + Secret saved — Tap Engage Engine!",
+                            queueIfBackground = true,
+                            systemToastIfBg = true
+                        )
                         CaptureStateBus.reset()
                     }
                     is CaptureUiState.Error -> {
@@ -1055,8 +1144,21 @@ class MainActivity : AppCompatActivity() {
                         tvCaptureStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_rose))
                         btnAutoCapture.text = "⚡ Retry Auto"
                         btnOpenWePlay.visibility = View.GONE
-                        showScenarioToast(ToastTone.CRIMSON, "Capture Interrupted", st.message)
+                        showScenarioToast(ToastTone.CRIMSON, "Capture Interrupted", st.message, queueIfBackground = true)
                     }
+                }
+            }
+        }
+        uiScope.launch {
+            BotLogBus.connectedEvent.collectLatest { ev ->
+                if (ev.seq > lastConnectedSeq && ev.modeName.isNotEmpty()) {
+                    lastConnectedSeq = ev.seq
+                    showScenarioToast(
+                        ToastTone.MINT,
+                        "Connected Successfully ✓",
+                        "${ev.modeName} mode linked • Zero-SOS CMD_SYNC ready",
+                        queueIfBackground = true
+                    )
                 }
             }
         }
@@ -1114,9 +1216,9 @@ class MainActivity : AppCompatActivity() {
                 if (p.planStatus != lastPlanForToast) {
                     lastPlanForToast = p.planStatus
                     if (p.planStatus == "FULL" && p.totalBlocks > 0) {
-                        showScenarioToast(ToastTone.MINT, "FULL PUZZLE LOCKED ✓", "${p.plannedBlocks}/${p.totalBlocks} blocks • ${p.planProfile}")
+                        showScenarioToast(ToastTone.MINT, "FULL PUZZLE LOCKED ✓", "${p.plannedBlocks}/${p.totalBlocks} blocks • ${p.planProfile}", queueIfBackground = true)
                     } else if (p.planStatus == "PARTIAL" && p.totalBlocks > 0) {
-                        showScenarioToast(ToastTone.AMBER, "Partial Route Planned", "${p.plannedBlocks}/${p.totalBlocks} blocks • ${p.planProfile}")
+                        showScenarioToast(ToastTone.AMBER, "Partial Route Planned", "${p.plannedBlocks}/${p.totalBlocks} blocks • ${p.planProfile}", queueIfBackground = true)
                     }
                 }
                 if (p.stageBadge != lastStageForToast) {
@@ -1127,21 +1229,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                if (p.isCompleted && p.stageBadge == "COMPLETE") {
-                    if (!lastCompletedShown) {
-                        lastCompletedShown = true
-                        val isFullWin = p.planStatus != "PARTIAL"
-                        showVictoryOverlay(
-                            isFull = isFullWin,
+                if (p.isCompleted && p.stageBadge == "COMPLETE" && p.completionSeq > lastCelebratedSeq) {
+                    deliverOrQueueVictory(
+                        PendingVictory(
+                            seq = p.completionSeq,
+                            isFull = p.planStatus != "PARTIAL",
                             cleared = p.clearedBlocks,
                             total = p.totalBlocks,
                             timeLabel = p.elapsedLabel,
                             profile = p.planProfile,
                             wins = p.sessionWins
                         )
-                    }
-                } else {
-                    lastCompletedShown = false
+                    )
                 }
             }
         }
@@ -1198,7 +1297,7 @@ class MainActivity : AppCompatActivity() {
                 val lastLine = text.lineSequence().lastOrNull { it.isNotBlank() } ?: text
                 tvQuickLogPreview.text = lastLine
                 if (lastLine.contains("CMD_SYNC Reconciled")) {
-                    showScenarioToast(ToastTone.AMBER, "Network Synced ✓", "Zero-SOS CMD_SYNC recovered seamlessly")
+                    showScenarioToast(ToastTone.AMBER, "Network Synced ✓", "Zero-SOS CMD_SYNC recovered seamlessly", queueIfBackground = true)
                 }
                 if (activeTabIndex == 3) {
                     svLog.post { svLog.fullScroll(View.FOCUS_DOWN) }
@@ -1268,8 +1367,14 @@ class MainActivity : AppCompatActivity() {
         showScenarioToast(ToastTone.MINT, "Floating Widget Locked ✓", "Drag anywhere over WePlay")
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         refreshBatteryChip()
         val cfg = BotConfig.load(this)
         if (!isTrioSelected && cfg.leaderUid > 0L && cfg.leaderSecret.isNotBlank() && !hasSoloCredentials()) {
@@ -1285,9 +1390,41 @@ class MainActivity : AppCompatActivity() {
         }
         refreshStoredUdpUi()
         updateOneTimeSetupVisibility()
+        liveBoard3D.onVisibilityStateChanged()
+        miniBoard3D.onVisibilityStateChanged()
+
+        // Replay any Capture Success / Connected / Victory Celebration that occurred while user was in WePlay!
+        val queuedToast = pendingToast
+        if (queuedToast != null) {
+            pendingToast = null
+            mainHandler.postDelayed({
+                if (isActivityResumed && !isFinishing && !isDestroyed) {
+                    showScenarioToast(queuedToast.tone, queuedToast.title, queuedToast.subtitle)
+                }
+            }, 140L)
+        }
+
+        val queuedVic = pendingVictory
+        if (queuedVic != null && queuedVic.seq > lastCelebratedSeq) {
+            pendingVictory = null
+            lastCelebratedSeq = queuedVic.seq
+            mainHandler.postDelayed({
+                if (isActivityResumed && !isFinishing && !isDestroyed) {
+                    showVictoryOverlay(
+                        isFull = queuedVic.isFull,
+                        cleared = queuedVic.cleared,
+                        total = queuedVic.total,
+                        timeLabel = queuedVic.timeLabel,
+                        profile = queuedVic.profile,
+                        wins = queuedVic.wins
+                    )
+                }
+            }, 180L)
+        }
     }
 
     override fun onDestroy() {
+        isActivityResumed = false
         toastHideRunnable?.let { mainHandler.removeCallbacks(it) }
         victoryHideRunnable?.let { mainHandler.removeCallbacks(it) }
         victoryParticles.stopCelebration()

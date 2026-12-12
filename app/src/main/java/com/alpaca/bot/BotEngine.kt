@@ -419,14 +419,14 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             LiveBoardBus.loadBoard(stageBadge, stageTitle, blocks)
         }
 
-        fun recordUiTouch(blockId: String) {
+        fun recordUiTouch(blockId: String, skipLiveBus: Boolean = false) {
             val t = uiBlockTypeById.remove(blockId)
             if (t != null) {
                 val cur = uiRemByType[t] ?: 0
                 if (cur > 0) uiRemByType[t] = cur - 1
             }
             uiCleared = (uiCleared + 1).coerceAtMost(uiTotal)
-            LiveBoardBus.onTileTouched(blockId)
+            if (!skipLiveBus) LiveBoardBus.onTileTouched(blockId)
         }
 
         fun recordUiHotTime(elimType: Int) {
@@ -479,9 +479,38 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         is ActionCmd.HoldFinal153 -> "F:${c.blockId}"
     }
 
+    private fun extractPayloadObject(resp: JSONObject): JSONObject {
+        val rawData = resp.opt("data")
+        if (rawData is JSONObject && rawData.length() > 0) return rawData
+        if (rawData is String) {
+            val tr = rawData.trim()
+            if (tr.startsWith("{")) {
+                try {
+                    val parsed = JSONObject(tr)
+                    if (parsed.length() > 0) return parsed
+                } catch (_: Exception) {}
+            }
+        }
+        val msgObj = extractMsgDict(resp)
+        if (msgObj.length() > 0) return msgObj
+        return resp
+    }
+
+    private fun extractHandTypes(payload: JSONObject): List<Int>? {
+        val arr = payload.optJSONArray("hand_blocks") ?: return null
+        val out = ArrayList<Int>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val t = o.optInt("type", -1)
+            if (t > 0) out.add(t)
+        }
+        return out
+    }
+
     /**
      * Calls official WePlay CMD_SYNC on mid-game reconnect so we know EXACTLY which leading
      * tiles the server already processed before the drop, and NEVER skip an unplayed tile (Zero-SOS)!
+     * Also snaps LiveBoardBus pile + tray to the exact live server state.
      * Returns Pair(reconciledRemaining, matchStillAlive).
      */
     private suspend fun reconcileRemainingWithServerSync(
@@ -491,19 +520,32 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         trackProgress: Boolean
     ): Pair<List<ActionCmd>, Boolean> {
         if (remaining.isEmpty()) return remaining to true
-        val syncResp = sess.sendSync(sess.rid, 1800L)
+        val syncResp = sess.sendSync(sess.rid, 2200L)
         if (syncResp == null || syncResp.optInt("code", -1) != 200) {
             return remaining to true
         }
-        val payload = syncResp.optJSONObject("data") ?: extractMsgDict(syncResp).takeIf { it.length() > 0 } ?: syncResp
+        val payload = extractPayloadObject(syncResp)
         val gameState = payload.optInt("state", -1)
         if (gameState == 4 || gameState == 5) {
-            // GameState.Ended (4) or Delete (5) from c.txt Enums.GameState
+            // GameState.Ended (4) or Delete (5) from c_2.txt Enums.GameState
             return emptyList<ActionCmd>() to false
         }
         val liveBlocks = BoardGraph.extractBlocks(payload, sess.cred.uid)
+        // CRITICAL SAFETY GUARD: if CMD_SYNC payload did not contain pile_blocks (empty), NEVER skip moves!
+        if (liveBlocks.isEmpty()) {
+            return remaining to true
+        }
         val liveIds = HashSet<String>(liveBlocks.size * 2)
         for (b in liveBlocks) liveIds.add(b.id)
+
+        // Snap 3D Map + 7-Slot Hand Tray directly to WePlay's exact live server state!
+        if (trackProgress) {
+            if (LiveBoardBus.snapshot.value.totalCount == 0 && liveBlocks.isNotEmpty()) {
+                LiveBoardBus.loadBoard(mCtx.uiStageBadge, mCtx.uiStageTitle, liveBlocks)
+            }
+            val liveHand = extractHandTypes(payload)
+            LiveBoardBus.syncFromServer(liveIds, liveHand)
+        }
 
         // Advance strictly past leading Touch commands already absent from live server pile_blocks
         var skip = 0
@@ -511,7 +553,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             val head = remaining[skip]
             if (head is ActionCmd.Touch && !liveIds.contains(head.blockId)) {
                 if (trackProgress) {
-                    mCtx.recordUiTouch(head.blockId)
+                    mCtx.recordUiTouch(head.blockId, skipLiveBus = true)
                     publishBlockProgress(mCtx)
                 }
                 skip++
@@ -856,7 +898,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         if (cp.stageBadge == "STAGE 1") {
             mCtx.soloS1Rem = fromSavedCmds(cp.remainingCmds)
             var attempts = 0
-            while (running.get() && attempts < 8) {
+            while (running.get()) {
                 attempts++
                 if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
                     delay(350L)
@@ -924,7 +966,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         // Case 2: Killed while Stage 2 C++ solver was running -> reload saved raw board & finish solving!
         if (cp.stageBadge == "STAGE 2_SOLVE" && cp.rawBlocks.size >= 30) {
             var attempts = 0
-            while (running.get() && attempts < 8) {
+            while (running.get()) {
                 attempts++
                 if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
                     delay(350L)
@@ -957,7 +999,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         mCtx.soloS2Started = true
         mCtx.soloS2Rem = fromSavedCmds(cp.remainingCmds)
         var attempts = 0
-        while (running.get() && attempts < 8) {
+        while (running.get()) {
             attempts++
             if (!sess.connect(timeoutMs = 5000L, hbTimeoutMs = 2500L)) {
                 delay(350L)
@@ -1029,6 +1071,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 connectedOnce = true
                 val modeName = if (cfg.isTrioMode) "Trio" else "Solo"
                 BotLogBus.log("Connected ($modeName)")
+                BotLogBus.notifyConnected(modeName)
                 BotLogBus.updateProgress(
                     stageBadge = "WAITING",
                     headline = "Waiting for Match",
@@ -1090,12 +1133,6 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                                         val headKey = cmdKey(mCtx.soloS2Rem[0])
                                         if (headKey == mCtx.lastStuckCmdKey) mCtx.stuckCmdAttempts++
                                         else { mCtx.lastStuckCmdKey = headKey; mCtx.stuckCmdAttempts = 1 }
-                                        if (mCtx.stuckCmdAttempts > 4) {
-                                            BotLogBus.log("Error: Tile $headKey rejected after 4 sync retries — stopping to prevent SOS")
-                                            mCtx.soloS2Rem = emptyList()
-                                            handlePostStage2Hammer(sess, mCtx)
-                                            return
-                                        }
                                         val out = fireBurstAndTrack(sess, mCtx.soloS2Rem, mCtx, isPreset = false, trackProgress = true, updateCursor = true)
                                         if (out is BurstOutcome.Dropped) {
                                             mCtx.soloS2Rem = out.remaining
@@ -1270,6 +1307,11 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                             }
                         }
                     }
+                }
+            } catch (e: IOException) {
+                // UNSTOPPABLE BACKGROUND RECONNECT: NEVER exit runAccountLoop on socket drop/stall!
+                if (isLeader && running.get() && !autoStopTriggered.get()) {
+                    BotLogBus.log("Reconnecting to continue from exact tile... (${e.message ?: "network"})")
                 }
             } finally {
                 hbJob.cancel()

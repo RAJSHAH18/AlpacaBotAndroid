@@ -2,18 +2,11 @@ package com.alpaca.bot
 
 import android.Manifest
 import android.app.Activity
-import android.app.PendingIntent
-import android.app.PictureInPictureParams
-import android.app.RemoteAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.Icon
-import android.util.Rational
-import android.widget.ProgressBar
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -54,17 +47,7 @@ class MainActivity : AppCompatActivity() {
 
     // Header
     private lateinit var tvLiveHeaderState: TextView
-    private lateinit var btnPip: TextView
     private lateinit var btnBattery: TextView
-
-    // Live Picture-in-Picture HUD
-    private lateinit var pipOverlayView: LinearLayout
-    private lateinit var tvPipStage: TextView
-    private lateinit var tvPipPlan: TextView
-    private lateinit var tvPipPercent: TextView
-    private lateinit var tvPipHeadline: TextView
-    private lateinit var pbPipProgress: ProgressBar
-    private lateinit var tvPipSub: TextView
 
     // 3 Panels & Bottom Nav
     private lateinit var panelCockpit: NestedScrollView
@@ -139,6 +122,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install(this)
+        CrashGuard.consumeLastCrash(this)?.let { trace ->
+            BotLogBus.log("Previous crash captured:\n$trace")
+        }
 
         // Full Android 8 -> Android 15/16 Edge-to-Edge Safe Inset Handling (zero clipping or nav-bar overlap!)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -161,32 +148,19 @@ class MainActivity : AppCompatActivity() {
             val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
 
-            if (isInPictureInPictureMode) {
-                view.setPadding(0, 0, 0, 0)
-            } else {
-                view.setPadding(
-                    sysBars.left,
-                    sysBars.top,
-                    sysBars.right,
-                    maxOf(sysBars.bottom, imeInsets.bottom)
-                )
-                // Hide bottom navigation bar ONLY while software keyboard is open so scrolling/typing never clips!
-                navBarContainer.visibility = if (imeVisible) View.GONE else View.VISIBLE
-            }
+            view.setPadding(
+                sysBars.left,
+                sysBars.top,
+                sysBars.right,
+                maxOf(sysBars.bottom, imeInsets.bottom)
+            )
+            // Hide bottom navigation bar ONLY while software keyboard is open so scrolling/typing never clips!
+            navBarContainer.visibility = if (imeVisible) View.GONE else View.VISIBLE
             WindowInsetsCompat.CONSUMED
         }
 
         tvLiveHeaderState = findViewById(R.id.tvLiveHeaderState)
-        btnPip = findViewById(R.id.btnPip)
         btnBattery = findViewById(R.id.btnBattery)
-
-        pipOverlayView = findViewById(R.id.pipOverlayView)
-        tvPipStage = findViewById(R.id.tvPipStage)
-        tvPipPlan = findViewById(R.id.tvPipPlan)
-        tvPipPercent = findViewById(R.id.tvPipPercent)
-        tvPipHeadline = findViewById(R.id.tvPipHeadline)
-        pbPipProgress = findViewById(R.id.pbPipProgress)
-        tvPipSub = findViewById(R.id.tvPipSub)
 
         panelCockpit = findViewById(R.id.panelCockpit)
         panelSquad = findViewById(R.id.panelSquad)
@@ -295,7 +269,6 @@ class MainActivity : AppCompatActivity() {
 
         btnFloat.setOnClickListener { toggleFloatingButton() }
         cardStatFloat.setOnClickListener { toggleFloatingButton() }
-        btnPip.setOnClickListener { enterPipNow() }
         btnBattery.setOnClickListener { openBatteryUnrestrictedSettings() }
         btnUdpString.setOnClickListener { onStoredUdpStringClicked() }
         btnCopyUdpString.setOnClickListener { onStoredUdpStringClicked() }
@@ -633,15 +606,13 @@ class MainActivity : AppCompatActivity() {
                     headline = p.headline,
                     planStatus = p.planStatus,
                     plannedBlocks = p.plannedBlocks,
-                    running = isRunning
+                    running = isRunning,
+                    elapsedLabel = p.elapsedLabel
                 )
-                updatePipHud(p, isRunning)
-                refreshPipParams(isRunning)
             }
         }
         uiScope.launch {
             BotLogBus.progress.collectLatest { p ->
-                val isRun = BotLogBus.running.value
                 updateStepperUi(p.stageBadge)
                 orbitalHud.updateState(
                     stage = p.stageBadge,
@@ -651,9 +622,9 @@ class MainActivity : AppCompatActivity() {
                     headline = p.headline,
                     planStatus = p.planStatus,
                     plannedBlocks = p.plannedBlocks,
-                    running = isRun
+                    running = BotLogBus.running.value,
+                    elapsedLabel = p.elapsedLabel
                 )
-                updatePipHud(p, isRun)
                 tvStatusDetail.text = p.detail
                 tvSessionWins.text = "${p.sessionWins} Wins"
             }
@@ -757,105 +728,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun supportsPip(): Boolean {
-        return packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-    }
-
-    private fun buildPipParams(isRunning: Boolean): PictureInPictureParams {
-        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val actionIntent = Intent(this, BotForegroundService::class.java).apply {
-            action = if (isRunning) BotForegroundService.ACTION_STOP else BotForegroundService.ACTION_START
-        }
-        val pi = if (isRunning) {
-            PendingIntent.getService(this, 61, actionIntent, piFlags)
-        } else {
-            PendingIntent.getForegroundService(this, 62, actionIntent, piFlags)
-        }
-        val title = if (isRunning) "Stop" else "Start"
-        val icon = Icon.createWithResource(this, R.drawable.ic_bot_notif)
-        val remoteAction = RemoteAction(icon, title, "$title Alpaca Pro", pi)
-
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
-            .setActions(listOf(remoteAction))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(isRunning)
-        }
-        return builder.build()
-    }
-
-    private fun refreshPipParams(isRunning: Boolean) {
-        if (!supportsPip()) return
-        try {
-            setPictureInPictureParams(buildPipParams(isRunning))
-        } catch (_: Exception) {}
-    }
-
-    private fun enterPipNow() {
-        if (!supportsPip()) {
-            Toast.makeText(this, "Picture-in-Picture is not supported on this device", Toast.LENGTH_SHORT).show()
-            return
-        }
-        autoSaveCurrentInputs()
-        try {
-            enterPictureInPictureMode(buildPipParams(BotLogBus.running.value))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Enable Picture-in-Picture for Alpaca Pro in App info", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun updatePipHud(p: MatchProgress, isRunning: Boolean) {
-        tvPipStage.text = when (p.stageBadge) {
-            "STAGE 1" -> "STAGE 1"
-            "STAGE 2" -> "STAGE 2"
-            "FINISHING" -> "HOLD 45s"
-            "COMPLETE" -> "DONE ✓"
-            "WAITING" -> "LIVE"
-            else -> if (isRunning) "LIVE" else "READY"
-        }
-        if (p.planStatus.isNotEmpty() && p.totalBlocks > 0) {
-            tvPipPlan.visibility = View.VISIBLE
-            val isFull = p.planStatus == "FULL"
-            tvPipPlan.text = if (isFull) "FULL ✓" else "PARTIAL"
-            tvPipPlan.setBackgroundResource(if (isFull) R.drawable.bg_chip_emerald else R.drawable.bg_chip_amber)
-            tvPipPlan.setTextColor(
-                ContextCompat.getColor(this, if (isFull) R.color.accent_cyan else R.color.accent_amber)
-            )
-        } else {
-            tvPipPlan.visibility = View.GONE
-        }
-        tvPipPercent.text = "${p.percent}%"
-        tvPipHeadline.text = if (p.totalBlocks > 0) {
-            "${p.clearedBlocks} / ${p.totalBlocks}"
-        } else {
-            p.headline
-        }
-        pbPipProgress.progress = p.percent
-        tvPipSub.text = if (isRunning) p.detail else "Tap PiP to Start"
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && BotLogBus.running.value && supportsPip()) {
-            try {
-                enterPictureInPictureMode(buildPipParams(true))
-            } catch (_: Exception) {}
-        }
-    }
-
-    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (isInPictureInPictureMode) {
-            rootContainer.visibility = View.GONE
-            pipOverlayView.visibility = View.VISIBLE
-            updatePipHud(BotLogBus.progress.value, BotLogBus.running.value)
-        } else {
-            pipOverlayView.visibility = View.GONE
-            rootContainer.visibility = View.VISIBLE
-            ViewCompat.requestApplyInsets(rootContainer)
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         refreshBatteryChip()
@@ -867,12 +739,10 @@ class MainActivity : AppCompatActivity() {
             tvSavedBadge.visibility = View.VISIBLE
             isBindingUi = false
         }
-        // CRITICAL FIX: Always check & trigger exact checkpoint / engine auto-resume in foreground on reopen!
         BotEngineController.resumeIfNeeded(this)
         if (WidgetPrefs.isPinned(this) && !FloatingControlOverlay.isAttached() && FloatingControlOverlay.canDraw(this)) {
             FloatingControlOverlay.show(this)
         }
-        refreshPipParams(BotLogBus.running.value)
         refreshStoredUdpUi()
         updateOneTimeSetupVisibility()
     }

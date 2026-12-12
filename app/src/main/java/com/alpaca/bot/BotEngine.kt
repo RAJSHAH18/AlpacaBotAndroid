@@ -293,6 +293,8 @@ class WsSession(
         try { ws?.close(1000, "stop") } catch (_: Exception) {}
         ws = null
         failAllPending()
+        drainEvents()
+        lateAckPids.clear()
     }
 }
 
@@ -301,19 +303,28 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
     companion object {
         @Volatile var sessionSoloCalMs: Double = 0.0
         @Volatile var sessionTrioCalMs: Double = 0.0
+
+        // Single shared OkHttpClient across ALL matches -> ZERO thread-pool / ConnectionPool leaks!
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .socketFactory(TcpNoDelaySocketFactory())
+                .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .pingInterval(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .socketFactory(TcpNoDelaySocketFactory())
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .pingInterval(0, TimeUnit.MILLISECONDS)
-        .build()
+    private val httpClient: OkHttpClient get() = sharedHttpClient
 
     private val running = AtomicBoolean(false)
     private val autoStopTriggered = AtomicBoolean(false)
+    private val engineSupervisor = SupervisorJob()
+    private val engineScope = CoroutineScope(engineSupervisor + Dispatchers.IO)
     private var rootJob: Job? = null
+    private var timerJob: Job? = null
     private val activeSessions = CopyOnWriteArrayList<WsSession>()
     private var statusCallback: ((String, Int, Int) -> Unit)? = null
     private var autoStopCallback: ((String) -> Unit)? = null
@@ -691,9 +702,35 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
     }
 
     private fun stopAllSessions() {
+        timerJob?.cancel()
+        timerJob = null
+        engineSupervisor.cancelChildren()
         for (s in activeSessions) s.close()
         activeSessions.clear()
         matchMap.clear()
+    }
+
+    private fun startLiveMatchTimer(mCtx: MatchContext) {
+        if (mCtx.startMs <= 0L) return
+        timerJob?.cancel()
+        timerJob = engineScope.launch {
+            val targetSec = cfg.targetDisplaySec
+            while (isActive && running.get() && !autoStopTriggered.get()) {
+                val elapsedS = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceIn(0.0, 99.9)
+                val label = String.format(Locale.US, "%.1fs / %ds", elapsedS, targetSec)
+                BotLogBus.updateTimerOnly(label)
+                // Push live timer to top Notification Bar every ~1s even during Solving / Clearing!
+                if (mCtx.uiStageBadge != "FINISHING") {
+                    val title = if (mCtx.uiTotal > 0) {
+                        "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} • $label"
+                    } else {
+                        "${mCtx.uiStageTitle} • $label"
+                    }
+                    pushNotificationUpdate(title, mCtx.uiCleared, mCtx.uiTotal, force = false)
+                }
+                delay(500L)
+            }
+        }
     }
 
     private fun MatchCheckpoint.plannedTotalOk(): Boolean = uiTotal > 0 && plannedCleared > 0
@@ -725,6 +762,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         mCtx.heldFired = cp.heldFired
         mCtx.heldSeq = fromSavedCmds(cp.heldSeq).ifEmpty { null }
 
+        startLiveMatchTimer(mCtx)
         BotLogBus.log("Auto-Resumed ${mCtx.uiStageTitle} ✓ (${cp.uiCleared}/${cp.uiTotal} blocks)")
 
         // Case 1: Killed mid-Stage 1 -> finish remaining Stage 1 moves, then catch Stage 2 live!
@@ -738,7 +776,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     continue
                 }
                 sess.sendEnterGame(cp.rid, 1500L)
-                val hbJob = CoroutineScope(Dispatchers.IO).launch {
+                val hbJob = engineScope.launch {
                     while (running.get() && sess.isConnected) {
                         delay(5000L)
                         if (!sess.isConnected) break
@@ -806,7 +844,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                     continue
                 }
                 sess.sendEnterGame(cp.rid, 1500L)
-                val hbJob = CoroutineScope(Dispatchers.IO).launch {
+                val hbJob = engineScope.launch {
                     while (running.get() && sess.isConnected) {
                         delay(5000L)
                         if (!sess.isConnected) break
@@ -839,7 +877,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 continue
             }
             sess.sendEnterGame(cp.rid, 1500L)
-            val hbJob = CoroutineScope(Dispatchers.IO).launch {
+            val hbJob = engineScope.launch {
                 while (running.get() && sess.isConnected) {
                     delay(5000L)
                     if (!sess.isConnected) break
@@ -907,7 +945,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 pushNotificationUpdate("Waiting for match ($modeName)...", 0, 0, force = true)
             }
 
-            val hbJob = CoroutineScope(Dispatchers.IO).launch {
+            val hbJob = engineScope.launch {
                 while (running.get() && sess.isConnected) {
                     delay(5000L)
                     if (!sess.isConnected) break
@@ -1001,6 +1039,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         }
 
                         if (isLeader) {
+                            startLiveMatchTimer(mCtx)
                             mCtx.initUiBoard("STAGE 1", "Stage 1", blocksS1)
                             BotLogBus.updateProgress(
                                 stageBadge = "STAGE 1",
@@ -1380,7 +1419,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             mCtx.prefixDoneEvent.complete(true)
         }
 
-        val planJob = CoroutineScope(Dispatchers.Default).async {
+        val planJob = engineScope.async(Dispatchers.Default) {
             planMultiRoundCoop(
                 leaderBlocks = leaderBlocks,
                 leaderTopo = leaderTopo,
@@ -2798,20 +2837,30 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
     private fun publishBlockProgress(mCtx: MatchContext) {
         if (mCtx.uiTotal <= 0) return
         val pct = ((mCtx.uiCleared * 100) / mCtx.uiTotal).coerceIn(0, 100)
+        val tLbl = if (mCtx.startMs > 0L) {
+            val es = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceIn(0.0, 99.9)
+            String.format(Locale.US, "%.1fs / %ds", es, cfg.targetDisplaySec)
+        } else ""
+        val det = if (tLbl.isNotEmpty()) {
+            "Clearing ${mCtx.uiStageTitle} (${mCtx.uiCleared}/${mCtx.uiTotal}) • $tLbl"
+        } else {
+            "Clearing ${mCtx.uiStageTitle} (${mCtx.uiCleared}/${mCtx.uiTotal})"
+        }
         BotLogBus.updateProgress(
             stageBadge = mCtx.uiStageBadge,
             headline = mCtx.uiStageTitle,
-            detail = "Clearing ${mCtx.uiStageTitle} (${mCtx.uiCleared}/${mCtx.uiTotal})",
+            detail = det,
             clearedBlocks = mCtx.uiCleared,
             totalBlocks = mCtx.uiTotal,
-            percent = pct
+            percent = pct,
+            elapsedLabel = tLbl.ifEmpty { null }
         )
-        pushNotificationUpdate(
-            "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} blocks ($pct%)",
-            mCtx.uiCleared,
-            mCtx.uiTotal,
-            force = false
-        )
+        val nTxt = if (tLbl.isNotEmpty()) {
+            "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} • $tLbl"
+        } else {
+            "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} ($pct%)"
+        }
+        pushNotificationUpdate(nTxt, mCtx.uiCleared, mCtx.uiTotal, force = false)
     }
 
     private suspend fun fireBurstAndTrack(
@@ -3008,8 +3057,8 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         val hSeq = mCtx.heldSeq
         if (includeHeld && hSeq != null && hSeq.isNotEmpty() && !mCtx.heldFired) {
             mCtx.heldFired = true
-            val d1 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false, trackProgress = true) }
-            val d2 = CoroutineScope(Dispatchers.IO).async { fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false, trackProgress = false) }
+            val d1 = engineScope.async { fireBurstAndTrack(ws, hSeq, mCtx, isPreset = false, trackProgress = true) }
+            val d2 = engineScope.async { fireBurstAndTrack(ws, propCmd, mCtx, isPreset = false, trackProgress = false) }
             val r1 = d1.await()
             d2.await()
             if (r1 is BurstOutcome.Dropped) {
@@ -3062,13 +3111,15 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 while (running.get() && NtpClock.trueUtcMs() < preWakeMs) {
                     val left = (preWakeMs - NtpClock.trueUtcMs()).toLong()
                     val elapsedS = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceAtLeast(0.0)
-                    val holdTxt = String.format(Locale.US, "Hold • %.1fs / 45s", elapsedS)
+                    val tLbl = String.format(Locale.US, "%.1fs / %ds", elapsedS, cfg.targetDisplaySec)
+                    val holdTxt = "Hold • $tLbl"
                     BotLogBus.updateProgress(
                         stageBadge = "FINISHING",
                         headline = holdTxt,
-                        detail = "Timing exact 45s completion...",
+                        detail = "Holding final tile until ${cfg.targetDisplaySec}s...",
                         clearedBlocks = heldCleared,
-                        totalBlocks = mCtx.uiTotal
+                        totalBlocks = mCtx.uiTotal,
+                        elapsedLabel = tLbl
                     )
                     pushNotificationUpdate(holdTxt, heldCleared, mCtx.uiTotal, force = false)
                     delay(left.coerceAtMost(250L).coerceAtLeast(5L))
@@ -3083,7 +3134,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         fs.sendEnterGame(mCtx.rid, timeoutMs = 600L)
                         wsFresh = fs
                         activeWs = fs
-                        freshHb = CoroutineScope(Dispatchers.IO).launch {
+                        freshHb = engineScope.launch {
                             while (running.get() && fs.isConnected) {
                                 delay(5000L)
                                 fs.sendHeartbeat(2500L)

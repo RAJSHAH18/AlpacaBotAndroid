@@ -11,8 +11,8 @@ android {
         applicationId = "com.alpaca.bot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "4.4.0"
+        versionCode = 20
+        versionName = "4.5.0"
 
         externalNativeBuild {
             cmake {
@@ -25,18 +25,35 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksFile = file("alpaca-release.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("KEYSTORE_PASS") ?: "AlpacaPro2026!"
+                keyAlias = "alpaca_release"
+                keyPassword = System.getenv("KEYSTORE_PASS") ?: "AlpacaPro2026!"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isDebuggable = true
             isMinifyEnabled = false
         }
         release {
+            isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (file("alpaca-release.jks").exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

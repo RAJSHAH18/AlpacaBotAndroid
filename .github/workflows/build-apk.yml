@@ -30,15 +30,25 @@ jobs:
           gradle-version: '8.11.1'
           cache-provider: basic
 
-      - name: Build Debug APK (with -O3 Native ARM64 C++17 Solver)
-        run: gradle assembleDebug --stacktrace
+      - name: Generate Clean Release Keystore (Non-Debug Signing)
+        run: |
+          if [ ! -f app/alpaca-release.jks ]; then
+            keytool -genkeypair -v -keystore app/alpaca-release.jks \
+              -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias alpaca_release \
+              -storepass "AlpacaPro2026!" -keypass "AlpacaPro2026!" \
+              -dname "CN=AlpacaPro, OU=Mobile, O=AlpacaTools, L=Ahmedabad, ST=Gujarat, C=IN"
+          fi
 
-      - name: Rename APK for direct download
-        run: cp app/build/outputs/apk/debug/app-debug.apk AlpacaPro-v4.4.apk
+      - name: Build Clean Release APK (Non-Debuggable + -O3 Native ARM64 C++17 Solver)
+        run: gradle assembleRelease --stacktrace
+
+      - name: Rename Release APK for direct download
+        run: cp app/build/outputs/apk/release/app-release.apk AlpacaPro-v4.5.apk
 
       - name: Upload Direct-Download APK
         uses: actions/upload-artifact@v7
         with:
-          path: AlpacaPro-v4.4.apk
+          path: AlpacaPro-v4.5.apk
           archive: false
           if-no-files-found: error

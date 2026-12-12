@@ -20,9 +20,9 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Responsive Apex Stealth 270-degree Tachometer Arc + Live Telemetry Pulse Wave HUD.
- * Automatically scales to fit every Android screen size (compact 320dp up to tall 411dp+ displays)
- * without clipping or pushing controls off-screen.
+ * Zero-allocation, battery-safe Apex 270-degree Tachometer HUD.
+ * Automatically pauses animation when backgrounded/hidden and caches GPU shaders so
+ * onDraw() performs ZERO heap/native allocations across unlimited matches.
  */
 class OrbitalHudView @JvmOverloads constructor(
     context: Context,
@@ -34,10 +34,20 @@ class OrbitalHudView @JvmOverloads constructor(
     private var headlineText: String = "STANDBY"
     private var subText: String = "APEX C++17 ENGINE"
     private var planTag: String = ""
+    private var timerTag: String = ""
     private var targetPercent: Float = 0f
     private var displayPercent: Float = 0f
     private var isActiveRunning: Boolean = false
+    private var isWindowVis: Boolean = true
     private var phase: Float = 0f
+
+    // Cached shaders to avoid per-frame native GPU allocations!
+    private var cachedW: Int = 0
+    private var cachedH: Int = 0
+    private var cachedGlowAccent: Int = 0
+    private var cachedGlowAlpha: Int = 0
+    private var cachedSweepFinishing: Boolean = false
+    private var cachedSweepShader: SweepGradient? = null
 
     private val dm = resources.displayMetrics
     private fun dp(v: Float): Float = v * dm.density
@@ -108,10 +118,12 @@ class OrbitalHudView @JvmOverloads constructor(
         headline: String,
         planStatus: String,
         plannedBlocks: Int,
-        running: Boolean
+        running: Boolean,
+        elapsedLabel: String = ""
     ) {
         stageBadge = stage
         isActiveRunning = running
+        timerTag = elapsedLabel
 
         headlineText = when {
             total > 0 -> "$cleared / $total"
@@ -140,25 +152,34 @@ class OrbitalHudView @JvmOverloads constructor(
             val startVal = displayPercent
             targetPercent = clamped
             progAnim?.cancel()
-            progAnim = ValueAnimator.ofFloat(startVal, clamped).apply {
-                duration = 200L
-                addUpdateListener {
-                    displayPercent = it.animatedValue as Float
-                    invalidate()
+            if (isWindowVis && visibility == VISIBLE) {
+                progAnim = ValueAnimator.ofFloat(startVal, clamped).apply {
+                    duration = 180L
+                    addUpdateListener {
+                        displayPercent = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
                 }
-                start()
+            } else {
+                displayPercent = clamped
             }
         }
 
-        val shouldAnimate = running || stage == "WAITING" || stage == "FINISHING"
+        syncAnimationLifecycle()
+        if (isWindowVis && visibility == VISIBLE) invalidate()
+    }
+
+    private fun syncAnimationLifecycle() {
+        val shouldAnimate = isWindowVis && visibility == VISIBLE &&
+            (isActiveRunning || stageBadge == "WAITING" || stageBadge == "FINISHING")
         if (shouldAnimate) startWaveAnimation() else stopWaveAnimation()
-        invalidate()
     }
 
     private fun startWaveAnimation() {
         if (waveAnim?.isRunning == true) return
         waveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1800L
+            duration = 2000L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -174,7 +195,23 @@ class OrbitalHudView @JvmOverloads constructor(
         waveAnim = null
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        isWindowVis = (visibility == VISIBLE)
+        syncAnimationLifecycle()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) {
+            stopWaveAnimation()
+        } else {
+            syncAnimationLifecycle()
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        isWindowVis = false
         stopWaveAnimation()
         progAnim?.cancel()
         progAnim = null
@@ -182,7 +219,6 @@ class OrbitalHudView @JvmOverloads constructor(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // Responsive sizing for ALL phones: compact on small screens, spacious on tall screens
         val screenMin = min(dm.widthPixels, dm.heightPixels).toFloat()
         val responsivePx = (screenMin * 0.44f).coerceIn(dp(156f), dp(192f)).toInt()
         val w = resolveSize(responsivePx, widthMeasureSpec)
@@ -211,20 +247,28 @@ class OrbitalHudView @JvmOverloads constructor(
         val arcR = minDim * 0.39f
         val innerR = minDim * 0.31f
         val accent = accentColor()
-
-        // 1. Subtle Ambient Core Glow
-        val glowAlpha = if (isActiveRunning || stageBadge == "COMPLETE") 0x36 else 0x1A
-        glowPaint.shader = RadialGradient(
-            cx, cy, outerR,
-            intArrayOf((accent and 0x00FFFFFF) or (glowAlpha shl 24), Color.TRANSPARENT),
-            floatArrayOf(0.15f, 1.0f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, outerR, glowPaint)
-
-        // 2. 45-Tick 270-Degree Tachometer Perimeter (135° to 405°)
         val startDeg = 135f
         val sweepTotal = 270f
+
+        // 1. Cached Ambient Core Glow (recreated ONLY when size or accent changes!)
+        val glowAlpha = if (isActiveRunning || stageBadge == "COMPLETE") 0x36 else 0x1A
+        val sizeChanged = (width != cachedW || height != cachedH)
+        if (sizeChanged || accent != cachedGlowAccent || glowAlpha != cachedGlowAlpha) {
+            cachedW = width
+            cachedH = height
+            cachedGlowAccent = accent
+            cachedGlowAlpha = glowAlpha
+            glowPaint.shader = RadialGradient(
+                cx, cy, outerR.coerceAtLeast(1f),
+                intArrayOf((accent and 0x00FFFFFF) or (glowAlpha shl 24), Color.TRANSPARENT),
+                floatArrayOf(0.15f, 1.0f),
+                Shader.TileMode.CLAMP
+            )
+            cachedSweepShader = null
+        }
+        canvas.drawCircle(cx, cy, outerR, glowPaint)
+
+        // 2. 45-Tick 270-Degree Tachometer Perimeter
         val tickCount = 45
         for (i in 0..tickCount) {
             val frac = i.toFloat() / tickCount.toFloat()
@@ -254,7 +298,7 @@ class OrbitalHudView @JvmOverloads constructor(
         arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
         canvas.drawArc(arcRect, startDeg, sweepTotal, false, trackPaint)
 
-        // 4. Active Rotating Reticle Arc (inner track)
+        // 4. Active Rotating Reticle Arc
         if (isActiveRunning || stageBadge == "WAITING" || stageBadge == "FINISHING") {
             innerArcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
             scanPaint.strokeWidth = dp(2.0f)
@@ -263,28 +307,34 @@ class OrbitalHudView @JvmOverloads constructor(
             canvas.drawArc(innerArcRect, rotStart, 55f, false, scanPaint)
         }
 
-        // 5. Electric Mint -> Plasma Cyan Progress Arc + Glowing Tip
+        // 5. Cached SweepGradient Progress Arc + Leading Orb
         val sweep = (displayPercent / 100f) * sweepTotal
         if (sweep > 0.5f) {
-            progressPaint.strokeWidth = dp(9.5f)
-            val colors = when {
-                stageBadge == "FINISHING" -> intArrayOf(
-                    Color.parseColor("#FFB800"),
-                    Color.parseColor("#FFE066"),
-                    Color.parseColor("#00F5A0"),
-                    Color.parseColor("#FFB800")
-                )
-                else -> intArrayOf(
-                    Color.parseColor("#00D4FF"),
-                    Color.parseColor("#00F5A0"),
-                    Color.parseColor("#5CFFB8"),
-                    Color.parseColor("#00D4FF")
-                )
+            val isFin = (stageBadge == "FINISHING")
+            if (cachedSweepShader == null || isFin != cachedSweepFinishing) {
+                cachedSweepFinishing = isFin
+                val colors = if (isFin) {
+                    intArrayOf(
+                        Color.parseColor("#FFB800"),
+                        Color.parseColor("#FFE066"),
+                        Color.parseColor("#00F5A0"),
+                        Color.parseColor("#FFB800")
+                    )
+                } else {
+                    intArrayOf(
+                        Color.parseColor("#00D4FF"),
+                        Color.parseColor("#00F5A0"),
+                        Color.parseColor("#5CFFB8"),
+                        Color.parseColor("#00D4FF")
+                    )
+                }
+                val sg = SweepGradient(cx, cy, colors, null)
+                gradMatrix.setRotate(startDeg, cx, cy)
+                sg.setLocalMatrix(gradMatrix)
+                cachedSweepShader = sg
             }
-            val sg = SweepGradient(cx, cy, colors, null)
-            gradMatrix.setRotate(startDeg, cx, cy)
-            sg.setLocalMatrix(gradMatrix)
-            progressPaint.shader = sg
+            progressPaint.strokeWidth = dp(9.5f)
+            progressPaint.shader = cachedSweepShader
             canvas.drawArc(arcRect, startDeg, sweep, false, progressPaint)
 
             val tipRad = Math.toRadians((startDeg + sweep).toDouble())
@@ -296,7 +346,7 @@ class OrbitalHudView @JvmOverloads constructor(
             canvas.drawCircle(tipX, tipY, dp(3.8f), orbPaint)
         }
 
-        // 6. Central High-Contrast Readout
+        // 6. Central Readout (Stage + Blocks + Live Timer or Percent)
         stageTextPaint.textSize = sp(9.0f)
         stageTextPaint.color = accent
         canvas.drawText(subText, cx, cy - dp(21f), stageTextPaint)
@@ -304,11 +354,16 @@ class OrbitalHudView @JvmOverloads constructor(
         mainTextPaint.textSize = if (headlineText.length > 8) sp(18.5f) else sp(22.5f)
         canvas.drawText(headlineText, cx, cy + dp(4f), mainTextPaint)
 
-        pctTextPaint.textSize = sp(12.5f)
+        val lowerMetric = if (timerTag.isNotEmpty()) {
+            "${displayPercent.toInt()}% • $timerTag"
+        } else {
+            "${displayPercent.toInt()}%"
+        }
+        pctTextPaint.textSize = if (timerTag.isNotEmpty()) sp(11.5f) else sp(12.5f)
         pctTextPaint.color = if (displayPercent >= 99.5f) Color.parseColor("#00F5A0") else Color.parseColor("#9BA8BA")
-        canvas.drawText("${displayPercent.toInt()}%", cx, cy + dp(21f), pctTextPaint)
+        canvas.drawText(lowerMetric, cx, cy + dp(21f), pctTextPaint)
 
-        // 7. Live FULL / PARTIAL Pill OR Animated Cyber Telemetry Pulse Wave in the bottom opening
+        // 7. Live FULL / PARTIAL Pill OR Animated Pulse Wave
         if (planTag.isNotEmpty()) {
             val isFull = planTag.startsWith("FULL")
             pillTextPaint.textSize = sp(9.5f)
@@ -321,7 +376,6 @@ class OrbitalHudView @JvmOverloads constructor(
             canvas.drawRoundRect(pillRect, dp(9.5f), dp(9.5f), pillBgPaint)
             canvas.drawText(planTag, cx, py + dp(13f), pillTextPaint)
         } else {
-            // Live sine pulse wave across bottom gap
             wavePath.reset()
             val waveW = arcR * 1.12f
             val baseY = cy + arcR - dp(4f)

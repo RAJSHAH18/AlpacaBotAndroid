@@ -472,8 +472,11 @@ object FloatingControlOverlay {
                         plan.visibility = View.GONE
                     }
 
+                    val tPart = if (p.elapsedLabel.isNotEmpty()) " • ${p.elapsedLabel}" else ""
                     blocks.text = if (p.totalBlocks > 0) {
-                        "${p.clearedBlocks} / ${p.totalBlocks} • ${p.percent}%"
+                        "${p.clearedBlocks}/${p.totalBlocks} (${p.percent}%)$tPart"
+                    } else if (p.elapsedLabel.isNotEmpty()) {
+                        "${p.headline} • ${p.elapsedLabel}"
                     } else {
                         p.headline
                     }

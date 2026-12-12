@@ -9,7 +9,7 @@ import java.util.Locale
 data class MatchProgress(
     val stageBadge: String = "READY",
     val headline: String = "Ready to Launch",
-    val detail: String = "Tap Launch or open the Floating Widget over WePlay",
+    val detail: String = "Tap Launch Engine to connect",
     val clearedBlocks: Int = 0,
     val totalBlocks: Int = 0,
     val percent: Int = 0,
@@ -17,7 +17,8 @@ data class MatchProgress(
     val sessionWins: Int = 0,
     val planStatus: String = "",     // "FULL", "PARTIAL", or ""
     val plannedBlocks: Int = 0,
-    val planProfile: String = ""
+    val planProfile: String = "",
+    val elapsedLabel: String = ""    // Live continuous match timer, e.g. "18.4s / 45s"
 )
 
 object BotLogBus {
@@ -35,7 +36,7 @@ object BotLogBus {
     private val _progress = MutableStateFlow(MatchProgress())
     val progress: StateFlow<MatchProgress> = _progress
 
-    private val _logs = MutableStateFlow("Ready. Tap Launch or open the Floating Widget over WePlay.")
+    private val _logs = MutableStateFlow("Ready. Tap Launch Engine to connect.")
     val logs: StateFlow<String> = _logs
 
     fun setRunning(value: Boolean) {
@@ -44,6 +45,13 @@ object BotLogBus {
 
     fun setStatus(text: String) {
         _status.value = text
+    }
+
+    fun updateTimerOnly(timerLabel: String) {
+        val cur = _progress.value
+        if (cur.elapsedLabel != timerLabel) {
+            _progress.value = cur.copy(elapsedLabel = timerLabel)
+        }
     }
 
     fun updateProgress(
@@ -57,7 +65,8 @@ object BotLogBus {
         sessionWins: Int? = null,
         planStatus: String? = null,
         plannedBlocks: Int? = null,
-        planProfile: String? = null
+        planProfile: String? = null,
+        elapsedLabel: String? = null
     ) {
         val cur = _progress.value
         val pct = percent ?: if (totalBlocks > 0) {
@@ -69,6 +78,8 @@ object BotLogBus {
         val effPlanStatus = planStatus ?: if (keepPlan) cur.planStatus else ""
         val effPlannedBlocks = plannedBlocks ?: if (keepPlan) cur.plannedBlocks else 0
         val effPlanProfile = planProfile ?: if (keepPlan) cur.planProfile else ""
+        val keepTimer = stageBadge == "STAGE 1" || stageBadge == "STAGE 2" || stageBadge == "FINISHING" || stageBadge == "COMPLETE"
+        val effElapsed = elapsedLabel ?: if (keepTimer) cur.elapsedLabel else ""
 
         _progress.value = MatchProgress(
             stageBadge = stageBadge,
@@ -81,7 +92,8 @@ object BotLogBus {
             sessionWins = sessionWins ?: cur.sessionWins,
             planStatus = effPlanStatus,
             plannedBlocks = effPlannedBlocks,
-            planProfile = effPlanProfile
+            planProfile = effPlanProfile,
+            elapsedLabel = effElapsed
         )
     }
 

@@ -761,7 +761,7 @@ class LiveBoard3DView @JvmOverloads constructor(
                 // Green calyx base leaves
                 vectorPath.reset()
                 vectorPath.moveTo(cx - r * 1.4f, cy + r * 0.95f)
-                vectorPath.quadraticTo(cx, cy + r * 0.55f, cx + r * 1.4f, cy + r * 0.95f)
+                vectorPath.quadTo(cx, cy + r * 0.55f, cx + r * 1.4f, cy + r * 0.95f)
                 vectorPath.lineTo(cx, cy + r * 1.65f)
                 vectorPath.close()
                 fillPaint.color = Color.parseColor("#16A34A")
@@ -790,8 +790,8 @@ class LiveBoard3DView @JvmOverloads constructor(
                 val s = sizePx * 0.32f
                 vectorPath.reset()
                 vectorPath.moveTo(cx - s * 0.72f, cy + s * 0.78f)
-                vectorPath.quadraticTo(cx - s * 0.92f, cy - s * 0.48f, cx + s * 0.75f, cy - s * 0.82f)
-                vectorPath.quadraticTo(cx + s * 0.85f, cy + s * 0.55f, cx - s * 0.72f, cy + s * 0.78f)
+                vectorPath.quadTo(cx - s * 0.92f, cy - s * 0.48f, cx + s * 0.75f, cy - s * 0.82f)
+                vectorPath.quadTo(cx + s * 0.85f, cy + s * 0.55f, cx - s * 0.72f, cy + s * 0.78f)
                 fillPaint.color = Color.parseColor("#22C55E")
                 fillPaint.alpha = alpha
                 canvas.drawPath(vectorPath, fillPaint)

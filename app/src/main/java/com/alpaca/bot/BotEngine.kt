@@ -343,6 +343,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         @Volatile var propFired: Boolean = false
         @Volatile var heldSeq: List<ActionCmd>? = null
         @Volatile var heldFired: Boolean = false
+        @Volatile var frozenElapsedLabel: String = ""
         @Volatile var lastTargetOffMs: Double = 45220.0
         @Volatile var pauseOldHb: Boolean = false
         @Volatile var planReady: Boolean = false
@@ -483,6 +484,22 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             }
         }
         return null
+    }
+
+    private fun currentMatchElapsedSec(m: MatchContext): Double {
+        if (m.startMs <= 0L) return 0.0
+        val effMs = NtpClock.trueUtcMs() + m.serverAheadMs - m.startMs.toDouble()
+        return (effMs / 1000.0).coerceIn(0.0, 99.9)
+    }
+
+    private fun freezeMatchTimer(m: MatchContext) {
+        timerJob?.cancel()
+        timerJob = null
+        val targetSec = cfg.targetDisplaySec
+        val es = currentMatchElapsedSec(m).coerceAtMost(cfg.targetSec)
+        val lbl = String.format(Locale.US, "%.1fs / %ds", es, targetSec)
+        m.frozenElapsedLabel = lbl
+        BotLogBus.updateTimerOnly(lbl)
     }
 
     private fun pushNotificationUpdate(text: String, cleared: Int = 0, total: Int = 0, force: Boolean = false) {
@@ -715,12 +732,13 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         timerJob?.cancel()
         timerJob = engineScope.launch {
             val targetSec = cfg.targetDisplaySec
-            while (isActive && running.get() && !autoStopTriggered.get()) {
-                val elapsedS = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceIn(0.0, 99.9)
+            var notifTick = 0
+            while (isActive && running.get() && !autoStopTriggered.get() && !mCtx.propFired) {
+                val elapsedS = currentMatchElapsedSec(mCtx)
                 val label = String.format(Locale.US, "%.1fs / %ds", elapsedS, targetSec)
                 BotLogBus.updateTimerOnly(label)
-                // Push live timer to top Notification Bar every ~1s even during Solving / Clearing!
-                if (mCtx.uiStageBadge != "FINISHING") {
+                notifTick++
+                if (notifTick % 2 == 0 && mCtx.uiStageBadge != "FINISHING") {
                     val title = if (mCtx.uiTotal > 0) {
                         "${mCtx.uiStageTitle} • ${mCtx.uiCleared}/${mCtx.uiTotal} • $label"
                     } else {
@@ -1107,6 +1125,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                         val mCtx = getMatch(sess.rid)
                         if (mCtx.startMs == 0L) {
                             mCtx.startMs = NtpClock.trueUtcMs().toLong() - 2500L
+                            if (isLeader) startLiveMatchTimer(mCtx)
                         }
 
                         val useTrioCoop = cfg.isTrioMode && mCtx.gamerCount >= 2
@@ -2838,7 +2857,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
         if (mCtx.uiTotal <= 0) return
         val pct = ((mCtx.uiCleared * 100) / mCtx.uiTotal).coerceIn(0, 100)
         val tLbl = if (mCtx.startMs > 0L) {
-            val es = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceIn(0.0, 99.9)
+            val es = currentMatchElapsedSec(mCtx)
             String.format(Locale.US, "%.1fs / %ds", es, cfg.targetDisplaySec)
         } else ""
         val det = if (tLbl.isNotEmpty()) {
@@ -3110,7 +3129,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
                 val preWakeMs = (computeHammerSendMs(mCtx, mCtx.rttSec) ?: sendMs) - 2100.0
                 while (running.get() && NtpClock.trueUtcMs() < preWakeMs) {
                     val left = (preWakeMs - NtpClock.trueUtcMs()).toLong()
-                    val elapsedS = ((NtpClock.trueUtcMs() - mCtx.startMs) / 1000.0).coerceAtLeast(0.0)
+                    val elapsedS = currentMatchElapsedSec(mCtx)
                     val tLbl = String.format(Locale.US, "%.1fs / %ds", elapsedS, cfg.targetDisplaySec)
                     val holdTxt = "Hold • $tLbl"
                     BotLogBus.updateProgress(
@@ -3211,6 +3230,7 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
 
                 mCtx.propFired = true
                 if (usePreHeld) mCtx.heldFired = true
+                freezeMatchTimer(mCtx)
 
                 var sendOk = true
                 if (usePreHeld && heldJson != null) {
@@ -3286,6 +3306,12 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
     }
 
     private fun finishMatchAndAutoStop(mCtx: MatchContext) {
+        if (mCtx.frozenElapsedLabel.isEmpty() && mCtx.startMs > 0L) {
+            freezeMatchTimer(mCtx)
+        } else {
+            timerJob?.cancel()
+            timerJob = null
+        }
         val total = mCtx.uiTotal
         val isFull = mCtx.plannedIsFull || (total > 0 && mCtx.uiCleared >= total)
         val finalCleared = if (isFull && total > 0) {
@@ -3313,7 +3339,8 @@ class BotEngine(private val cfg: BotConfig, private val appCtx: Context? = null)
             isCompleted = true,
             sessionWins = wins,
             planStatus = if (total > 0) (if (isFull) "FULL" else "PARTIAL") else "",
-            plannedBlocks = finalCleared
+            plannedBlocks = finalCleared,
+            elapsedLabel = mCtx.frozenElapsedLabel
         )
         if (total > 0) {
             if (isFull) {

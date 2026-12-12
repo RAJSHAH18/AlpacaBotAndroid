@@ -122,6 +122,7 @@ class MainActivity : AppCompatActivity() {
     // Live 3D Arena Tab
     private lateinit var tvMapStagePill: TextView
     private lateinit var tvMapTimer: TextView
+    private lateinit var tvMapLeftPill: TextView
     private lateinit var tvMapInspectInfo: TextView
     private lateinit var btnMapIds: TextView
     private lateinit var btnMapStyle: TextView
@@ -289,6 +290,7 @@ class MainActivity : AppCompatActivity() {
 
         tvMapStagePill = findViewById(R.id.tvMapStagePill)
         tvMapTimer = findViewById(R.id.tvMapTimer)
+        tvMapLeftPill = findViewById(R.id.tvMapLeftPill)
         tvMapInspectInfo = findViewById(R.id.tvMapInspectInfo)
         btnMapIds = findViewById(R.id.btnMapIds)
         btnMapStyle = findViewById(R.id.btnMapStyle)
@@ -1264,6 +1266,8 @@ class MainActivity : AppCompatActivity() {
                     else -> R.drawable.bg_subcard
                 }
                 tvMapStagePill.setBackgroundResource(bg)
+                val remLeft = (snap.totalCount - snap.clearedCount).coerceAtLeast(0)
+                tvMapLeftPill.text = "$remLeft LEFT"
                 if (snap.isDemo || BotLogBus.progress.value.totalBlocks == 0) {
                     tvMapTimer.text = "${snap.clearedCount}/${snap.totalCount}"
                 }

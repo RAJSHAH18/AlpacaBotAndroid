@@ -26,11 +26,13 @@ data class LiveBoardSnapshot(
     val stageBadge: String = "READY",
     val stageTitle: String = "Standby",
     val blocks: List<BlockInfo> = emptyList(),
-    val tileWRow: Int = 16,      // c_2.txt BLOCK_INFO.blocWidthPixNum (horizontal row units)
-    val tileHCol: Int = 20,      // c_2.txt BLOCK_INFO.blocHeightPixNum (vertical col units)
+    val tileWRow: Int = 16,      // Official c_2.txt BLOCK_INFO.blocWidthPixNum = 16
+    val tileHCol: Int = 20,      // Official c_2.txt BLOCK_INFO.blocHeightPixNum = 20
     val covers: Array<IntArray> = emptyArray(),
     val coveredBy: Array<IntArray> = emptyArray(),
     val removed: BooleanArray = BooleanArray(0),
+    val remByType: IntArray = IntArray(17),   // Real-time remaining count per type (1..16)
+    val openByType: IntArray = IntArray(17),  // Real-time clickable/open count per type (1..16)
     val trayTypes: List<Int> = emptyList(),
     val diamondCharge: Int = 0,  // 0..5 Hot Time Diamond triplet counter
     val lastPickedIdx: Int = -1,
@@ -50,8 +52,6 @@ object LiveBoardBus {
     private var idToIdx: HashMap<String, Int> = HashMap()
     private var covers: Array<IntArray> = emptyArray()
     private var coveredBy: Array<IntArray> = emptyArray()
-    private var tileWRow: Int = 16
-    private var tileHCol: Int = 20
     private var removed: BooleanArray = BooleanArray(0)
     private val tray: ArrayList<Int> = ArrayList(8)
     private val fxRing: ArrayDeque<BoardFxEvent> = ArrayDeque(24)
@@ -85,8 +85,6 @@ object LiveBoardBus {
                 idToIdx = map
                 covers = topo.covers
                 coveredBy = topo.coveredBy
-                tileWRow = topo.tileH
-                tileHCol = topo.tileW
                 removed = BooleanArray(newBlocks.size)
                 tray.clear()
                 fxRing.clear()
@@ -244,23 +242,18 @@ object LiveBoardBus {
 
     /**
      * Authentic Crazy Alpaca 5-Layer Diamond-Crown Preview Pattern using exact WePlay
-     * row (X, width=16) and col (Y, height=20) orientation! Cancels automatically on live match.
+     * row (X, 16u) and col (Y, 20u) coordinates & all 16 verified tile types!
      */
     fun startDemoPreview(onDemoComplete: () -> Unit) {
         stopDemo()
         val coords = ArrayList<Triple<Int, Int, Int>>(63)
-        // Layer 0: Sculpted 5x5 base (21 tiles)
         for (c in 0 until 5) for (r in 0 until 5) {
             if ((c == 0 || c == 4) && (r == 0 || r == 4)) continue
             coords.add(Triple(0, r * 16, c * 20))
         }
-        // Layer 1: 4x4 mid-stack offset by half-tile (8, 10) -> 16 tiles
         for (c in 0 until 4) for (r in 0 until 4) coords.add(Triple(1, r * 16 + 8, c * 20 + 10))
-        // Layer 2: 4x3 inner crown -> 12 tiles
         for (c in 0 until 3) for (r in 0 until 4) coords.add(Triple(2, r * 16 + 8, c * 20 + 20))
-        // Layer 3: 3x3 upper deck -> 9 tiles
         for (c in 0 until 3) for (r in 0 until 3) coords.add(Triple(3, r * 16 + 16, c * 20 + 20))
-        // Layer 4: 5-tile Crown Apex (total = 63 = 21 triplets)
         coords.add(Triple(4, 32, 20))
         coords.add(Triple(4, 16, 40))
         coords.add(Triple(4, 32, 40))
@@ -292,8 +285,8 @@ object LiveBoardBus {
         val types = IntArray(n)
         for (g in 0 until n / 3) {
             val t = when (g) {
-                0, 4 -> 1
-                else -> 2 + ((g - 1) % 15)
+                0, 16 -> 1
+                else -> 1 + (g % 16)
             }
             types[pickOrder[g * 3]] = t
             types[pickOrder[g * 3 + 1]] = t
@@ -308,11 +301,11 @@ object LiveBoardBus {
         loadBoard("STAGE 2", "3D Live Preview", demoBlocks, isDemo = true)
 
         demoJob = demoScope.launch {
-            delay(280L)
+            delay(320L)
             for (idx in pickOrder) {
                 if (!isActive || !isDemoMode) return@launch
                 onTileTouched("demo-$idx")
-                delay(115L)
+                delay(135L)
             }
             if (isActive && isDemoMode) {
                 onMatchFinished(true)
@@ -331,17 +324,38 @@ object LiveBoardBus {
         while (fxRing.isNotEmpty() && now - fxRing.first().createdMs > 1200L) {
             fxRing.removeFirst()
         }
+        val remCounts = IntArray(17)
+        val openCounts = IntArray(17)
+        for (i in blocks.indices) {
+            if (i in removed.indices && removed[i]) continue
+            val t = blocks[i].type
+            if (t in 1..16) {
+                remCounts[t]++
+                var isOpen = true
+                if (i in covers.indices) {
+                    for (c in covers[i]) {
+                        if (c in removed.indices && !removed[c]) {
+                            isOpen = false
+                            break
+                        }
+                    }
+                }
+                if (isOpen) openCounts[t]++
+            }
+        }
         _snapshot.value = LiveBoardSnapshot(
             version = ++versionSeq,
             isDemo = isDemoMode,
             stageBadge = stageBadge,
             stageTitle = stageTitle,
             blocks = blocks,
-            tileWRow = tileWRow,
-            tileHCol = tileHCol,
+            tileWRow = 16,
+            tileHCol = 20,
             covers = covers,
             coveredBy = coveredBy,
             removed = removed.clone(),
+            remByType = remCounts,
+            openByType = openCounts,
             trayTypes = tray.toList(),
             diamondCharge = diamondCharge,
             lastPickedIdx = lastPickedIdx,
